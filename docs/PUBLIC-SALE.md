@@ -1,8 +1,24 @@
 # 把售卖端口暴露到公网
 
-插件里的「售卖」代理只在 `0.0.0.0:<salePort>` 上讲**明文 http**。客户从公网调用必须过一层
-TLS 终止（反代），否则浏览器和 SDK 都会因为 https/http 混用或证书问题失败。这一页给三种常见
-做法，都是「反代 → 本机 salePort」的同一件事。
+插件里的「售卖」代理默认在 `0.0.0.0:<salePort>` 上讲**明文 http**。客户从公网调用要么过一层
+TLS 终止（反代），要么让插件自己持证书（见下面「不挂反代也能 HTTPS」）。这一页给三种反代做法，
+都是「反代 → 本机 salePort」的同一件事。
+
+## 不挂反代也能 HTTPS
+
+没有域名、没有 nginx 的机器（比如只在局域网卖）可以直接把证书交给插件：
+
+```yaml
+salePort: 8890
+saleTlsCert: /home/me/certs/fullchain.pem
+saleTlsKey: /home/me/certs/privkey.pem
+```
+
+重启后 `sale.urls` 会变成 `https://…`，面板里的接入说明也跟着换 scheme。
+证书读不到时**不会静默退回明文**：`sale.tls` 为 `false`、`sale.tlsError` 说明原因，面板上能看到。
+
+三种反代做的另外四件事（透传 `Authorization`、关缓冲、放长读超时、放大请求体）插件自己在
+`saleTimeoutMs` / `saleMaxBodyMb` 里也有默认值，但挂在反代后面时仍以反代配置为准。
 
 ## 先把地址填对
 
