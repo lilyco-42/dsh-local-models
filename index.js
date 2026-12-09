@@ -63,6 +63,20 @@ export const saleDayKey = (at = new Date()) => {
   return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
 }
 
+/** Emails are only ever kept as a digest: a trial list is not a mailing list. */
+export const trialEmailKey = (email) => createHash('sha256').update(String(email).trim().toLowerCase()).digest('hex')
+
+/**
+ * Who may still take a trial key. Returns '' when allowed, otherwise the code
+ * to answer with — the caller only maps it to a status and a sentence.
+ */
+export const trialBlocked = (trials, ip, emailKey, now = Date.now(), perIpMs = 24 * 60 * 60 * 1000) => {
+  const list = Array.isArray(trials) ? trials : []
+  if (list.some((row) => row && row.emailKey && row.emailKey === emailKey)) return 'email_used'
+  if (list.some((row) => row && row.ip === ip && now - Number(row.at ?? 0) < perIpMs)) return 'ip_used'
+  return ''
+}
+
 /**
  * A stale day never blocks: the counter is meant to reset, and the caller rolls
  * it over on the next call. Checking `dailyDay` here keeps the pure function
@@ -115,6 +129,18 @@ const DEFAULTS = {
   salePort: 8890,
   // Optional public origin used in the customer hand-out, e.g. https://api.example.com/v1.
   salePublicUrl: '',
+  // Self-service trial keys. Off by default: handing out keys is a decision.
+  saleTrial: false,
+  // What one trial key is worth: a balance to spend, a smaller daily cap so a
+  // single actor cannot drain the balance in one burst, and a rate limit.
+  saleTrialCredits: 0.5,
+  saleTrialDaily: 0.1,
+  saleTrialRpm: 5,
+  // One trial per email, and one per address per this window.
+  saleTrialPerIpMs: 86400000,
+  // Set true when a reverse proxy fronts the sale port, so trials count the
+  // real client from X-Forwarded-For instead of every caller sharing one IP.
+  saleTrustProxy: false,
   threads: 8,
   startupTimeoutMs: 180000,
   // Attach a matching vision projector automatically. It costs the same VRAM
@@ -1810,6 +1836,58 @@ export function apply(ctx, config = {}) {
     lastCost: entry.lastCost ?? 0,
   })
 
+  /**
+   * One key, one shape. The panel, the trial route and any future issuer all
+   * build keys here, so a field cannot exist in one path and be missing in the
+   * other — which is exactly how `dailyQuota` would have gone wrong.
+   */
+  const saleKeyMake = (state, fields = {}) => {
+    const raw = 'sk-' + randomBytes(18).toString('base64url')
+    const keys = saleKeys(state)
+    const num = (value) => (value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value))
+    const positive = (value) => {
+      const n = num(value)
+      return n != null && n > 0 ? n : null
+    }
+    const entry = {
+      id: 'k_' + randomUUID(),
+      label: typeof fields.label === 'string' && fields.label.trim() ? fields.label.trim() : '客户 ' + (keys.length + 1),
+      prefix: raw.slice(0, 10),
+      hash: saleHash(raw),
+      models: Array.isArray(fields.models)
+        ? fields.models.filter((name) => typeof name === 'string' && name.trim()).map((name) => name.trim())
+        : [],
+      createdAt: new Date().toISOString(),
+      disabled: false,
+      requests: 0,
+      promptTokens: 0,
+      completionTokens: 0,
+      // null = unmetered; a number caps what this key may spend.
+      credits: num(fields.credits),
+      quota: positive(fields.quota),
+      spent: 0,
+      dailyQuota: positive(fields.dailyQuota),
+      dailySpent: 0,
+      dailyDay: saleDayKey(),
+      rpm: Math.floor(positive(fields.rpm) ?? 0),
+      inputPerM: num(fields.inputPerM),
+      outputPerM: num(fields.outputPerM),
+    }
+    keys.push(entry)
+    return { entry, raw }
+  }
+
+  /**
+   * The address a customer reached us from. X-Forwarded-For is client-written,
+   * so it is only honoured when the seller states a proxy sits in front.
+   */
+  const saleClientIp = (req) => {
+    const direct = String(req.socket?.remoteAddress ?? '').replace(/^::ffff:/, '')
+    if (!cfg.saleTrustProxy) return direct
+    const forwarded = String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim()
+    return forwarded || direct
+  }
+
   const saleAddresses = () => {
     const port = saleServer?.address()?.port ?? cfg.salePort
     const urls = ['http://127.0.0.1:' + port + '/v1']
@@ -2124,6 +2202,19 @@ export function apply(ctx, config = {}) {
       return
     }
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    // A browser pointed at the sale port should see the offer, not a 404.
+    if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+      const page = saleLanding(load())
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' })
+      res.end(page)
+      return
+    }
+    // Self-service trials live before any authorisation: the caller has no key
+    // yet, which is the whole point of the route.
+    if (url.pathname === '/v1/trial' || url.pathname === '/trial') {
+      void saleTrialRoute(req, res)
+      return
+    }
     const meRoute = req.method === 'GET' && (url.pathname === '/v1/me' || url.pathname === '/me')
     const auth = saleAuthorize(req, meRoute)
     if (auth.error) return saleError(res, auth.error)
@@ -2238,6 +2329,115 @@ export function apply(ctx, config = {}) {
     }
   }
 
+  /**
+   * Public trial endpoint. GET describes the offer, POST hands out one key.
+   * Abuse control is two-sided: one key per email ever, one per address per
+   * window — an email alone is free to invent, an address is not.
+   */
+  /**
+   * A page at the root of the sale port, so a customer who pastes the address
+   * into a browser gets the price list and the trial command instead of a 404.
+   */
+  const saleLanding = (state) => {
+    const esc = (value) => String(value ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch])
+    const trial = trialCfg(state)
+    const price = salePrice(state)
+    const base = (state.salePublicUrl || cfg.salePublicUrl || saleAddresses()[0] || '').replace(/\/v1$/, '')
+    const rows = state.models
+      .map((m) => `<tr><td><code>local/${esc(m.id)}</code></td><td>${esc(m.name)}</td><td>${running.has(m.id) ? '在跑' : '已停止'}</td></tr>`)
+      .join('')
+    return [
+      '<!doctype html><meta charset="utf-8"><title>Lain42 本地模型 API</title>',
+      '<style>body{font:15px/1.6 system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;color:#111}',
+      'code,pre{background:#f4f4f5;border-radius:6px}pre{padding:12px;overflow:auto}table{border-collapse:collapse;width:100%}',
+      'td,th{border-bottom:1px solid #e4e4e7;padding:6px 8px;text-align:left}</style>',
+      '<h1>本地模型 API</h1>',
+      `<p>OpenAI 兼容接口，按积分计费（1 元 = 10 积分）。输入 ${esc(price.input)} / 输出 ${esc(price.output)} 积分每百万 token。</p>`,
+      `<p>Base URL：<code>${esc(base)}/v1</code></p>`,
+      '<pre>curl ' + esc(base) + '/v1/chat/completions \\',
+      '  -H "Authorization: Bearer sk-..." -H "content-type: application/json" \\',
+      '  -d \'{"model":"local/MODEL","messages":[{"role":"user","content":"你好"}]}\'</pre>',
+      '<h2>在售模型</h2><table><tr><th>id</th><th>名称</th><th>状态</th></tr>' + rows + '</table>',
+      trial.enabled
+        ? `<h2>免费试用</h2><p>每把密钥送 ${esc(trial.credits)} 积分，日上限 ${esc(trial.dailyQuota)}，${esc(trial.rpm)} 次/分。</p>`
+          + `<pre>curl -X POST ${esc(base)}/v1/trial -H 'content-type: application/json' -d '{"email":"you@example.com"}'</pre>`
+        : '',
+      '<p>余额与额度：<code>GET /v1/me</code>，带同一把密钥。</p>',
+    ].join('\n')
+  }
+
+  const trialCfg = (state) => {
+    const saved = state.saleTrial && typeof state.saleTrial === 'object' ? state.saleTrial : {}
+    return {
+      enabled: Boolean(saved.enabled ?? cfg.saleTrial),
+      credits: Number(saved.credits ?? cfg.saleTrialCredits ?? 0.5),
+      dailyQuota: Number(saved.dailyQuota ?? cfg.saleTrialDaily ?? 0.1),
+      rpm: Number(saved.rpm ?? cfg.saleTrialRpm ?? 5),
+      perIpMs: Number(saved.perIpMs ?? cfg.saleTrialPerIpMs ?? 86400000),
+    }
+  }
+
+  const saleTrialRoute = async (req, res) => {
+    try {
+      const state = load()
+      const trial = trialCfg(state)
+      const offer = {
+        object: 'trial',
+        enabled: trial.enabled,
+        credits: trial.credits,
+        daily_quota: trial.dailyQuota,
+        rpm: trial.rpm,
+        models: state.models.map((m) => ({ id: 'local/' + m.id, ready: running.has(m.id) })),
+        note: 'POST {"email":"you@example.com"} 领取一次性试用密钥；未开启时返回 403。',
+      }
+      if (req.method === 'GET') return saleSend(res, 200, offer)
+      if (req.method !== 'POST') {
+        return saleError(res, { status: 405, code: 'method_not_allowed', message: 'GET 看试用信息，POST 领取密钥' })
+      }
+      if (!trial.enabled) return saleError(res, { status: 403, code: 'trial_disabled', message: '这个站点没有开放试用密钥' })
+      let body = {}
+      try {
+        body = JSON.parse((await readBody(req, 16 * 1024)) || '{}')
+      } catch {
+        return saleError(res, { status: 400, code: 'bad_json', message: '请求体要是 JSON，例如 {"email":"you@example.com"}' })
+      }
+      const email = String(body?.email ?? '').trim()
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return saleError(res, { status: 400, code: 'bad_email', message: '请填写邮箱，例如 you@example.com' })
+      }
+      const ip = saleClientIp(req)
+      // Only the digest is kept: a trial list is not a mailing list.
+      const emailKey = trialEmailKey(email)
+      const trials = Array.isArray(state.saleTrials) ? state.saleTrials : (state.saleTrials = [])
+      const blocked = trialBlocked(trials, ip, emailKey, Date.now(), trial.perIpMs)
+      if (blocked === 'email_used') return saleError(res, { status: 409, code: 'trial_email_used', message: '这个邮箱已经领过试用密钥了' })
+      if (blocked === 'ip_used') return saleError(res, { status: 429, code: 'trial_ip_used', message: '这个地址今天已经领过试用密钥了，明天再来' })
+      const made = saleKeyMake(state, {
+        label: '试用 ' + ip,
+        credits: trial.credits,
+        dailyQuota: trial.dailyQuota,
+        rpm: trial.rpm,
+        models: [],
+      })
+      trials.push({ at: Date.now(), ip, emailKey, keyId: made.entry.id })
+      if (trials.length > 2000) state.saleTrials = trials.slice(-1000)
+      save(state)
+      const base = state.salePublicUrl || cfg.salePublicUrl || saleAddresses()[0]
+      return saleSend(res, 200, {
+        object: 'trial',
+        key: made.raw,
+        base_url: base,
+        credits: trial.credits,
+        daily_quota: trial.dailyQuota,
+        rpm: trial.rpm,
+        models: state.models.map((m) => 'local/' + m.id),
+        note: '密钥只显示这一次；余额用完或日额度用完后失效。',
+      })
+    } catch (error) {
+      return saleError(res, { status: 500, code: 'trial_failed', message: String(error?.message ?? error) })
+    }
+  }
+
   const saleState = () => {
     const state = load()
     return {
@@ -2251,6 +2451,15 @@ export function apply(ctx, config = {}) {
       keys: saleKeys(state).map(saleView),
       // What /v1/models will answer, so the panel can show the same list.
       catalog: state.models.map((m) => ({ id: 'local/' + m.id, name: m.name, ready: running.has(m.id) })),
+      trial: {
+        ...trialCfg(state),
+        issued: Array.isArray(state.saleTrials) ? state.saleTrials.length : 0,
+        recent: (Array.isArray(state.saleTrials) ? state.saleTrials : []).slice(-20).reverse().map((row) => ({
+          at: row.at,
+          ip: row.ip,
+          keyId: row.keyId,
+        })),
+      },
     }
   }
 
@@ -3305,40 +3514,11 @@ export function apply(ctx, config = {}) {
 
       case 'saleKeyCreate': {
         const state = load()
-        const keys = saleKeys(state)
-        const raw = 'sk-' + randomBytes(18).toString('base64url')
-        const entry = {
-          id: 'k_' + randomUUID(),
-          label: typeof args.label === 'string' && args.label.trim() ? args.label.trim() : '客户 ' + (keys.length + 1),
-          prefix: raw.slice(0, 10),
-          hash: saleHash(raw),
-          models: Array.isArray(args.models)
-            ? args.models.filter((name) => typeof name === 'string' && name.trim()).map((name) => name.trim())
-            : [],
-          createdAt: new Date().toISOString(),
-          disabled: false,
-          requests: 0,
-          promptTokens: 0,
-          completionTokens: 0,
-          // null = unmetered; a number caps what this key may spend.
-          credits: Number.isFinite(Number(args.credits)) ? Number(args.credits) : null,
-          // Spend cap per billing period; /saleKeyReset clears it.
-          quota: Number.isFinite(Number(args.quota)) && Number(args.quota) > 0 ? Number(args.quota) : null,
-          spent: 0,
-          // Spend cap per calendar day; rolls over on its own at local midnight.
-          dailyQuota: Number.isFinite(Number(args.dailyQuota)) && Number(args.dailyQuota) > 0 ? Number(args.dailyQuota) : null,
-          dailySpent: 0,
-          dailyDay: saleDayKey(),
-          rpm: Number.isFinite(Number(args.rpm)) && Number(args.rpm) > 0 ? Math.floor(Number(args.rpm)) : 0,
-          inputPerM: Number.isFinite(Number(args.inputPerM)) ? Number(args.inputPerM) : null,
-          outputPerM: Number.isFinite(Number(args.outputPerM)) ? Number(args.outputPerM) : null,
-        }
-        keys.push(entry)
+        const made = saleKeyMake(state, args)
         save(state)
         // The plaintext key leaves exactly once: only its hash is stored.
-        return { ok: true, key: raw, entry: saleView(entry), sale: saleState() }
+        return { ok: true, key: made.raw, entry: saleView(made.entry), sale: saleState() }
       }
-
       case 'saleKeyDelete':
       case 'saleKeyToggle': {
         const state = load()
@@ -3478,6 +3658,26 @@ export function apply(ctx, config = {}) {
         entry.spent = 0
         entry.dailySpent = 0
         entry.dailyDay = saleDayKey()
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
+
+      // Trial offer: turn it on, price it, or forget who already took one.
+      case 'saleTrialSet':
+      case 'saleTrialReset': {
+        const state = load()
+        if (op === 'saleTrialReset') {
+          state.saleTrials = []
+          save(state)
+          return { ok: true, sale: saleState() }
+        }
+        const saved = state.saleTrial && typeof state.saleTrial === 'object' ? { ...state.saleTrial } : {}
+        const num = (value) => (value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value))
+        if ('enabled' in args) saved.enabled = Boolean(args.enabled)
+        if ('credits' in args) saved.credits = num(args.credits)
+        if ('dailyQuota' in args) saved.dailyQuota = num(args.dailyQuota)
+        if ('rpm' in args) saved.rpm = num(args.rpm)
+        state.saleTrial = saved
         save(state)
         return { ok: true, sale: saleState() }
       }

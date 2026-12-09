@@ -1693,6 +1693,21 @@ window.__ModuleLoader__.load({
         })
       }
 
+      const toggleTrial = () => {
+        setBusy(true)
+        void call({ op: 'saleTrialSet', enabled: !sale?.trial?.enabled }).then((r) => {
+          setBusy(false)
+          if (r.ok) setSale(r.sale)
+          else setNotice(r.error ?? '切换试用失败')
+        })
+      }
+
+      const resetTrials = () => {
+        void call({ op: 'saleTrialReset' }).then((r) => {
+          if (r.ok) setSale(r.sale)
+        })
+      }
+
       const create = () => {
         setBusy(true)
         setNotice(null)
@@ -1937,6 +1952,14 @@ window.__ModuleLoader__.load({
             disabled: busy || pricing.input === '' || pricing.output === '',
             onClick: savePricing,
           }, '改价'),
+        ),
+        h('div', { style: { ...css.mono, marginBottom: '6px' } },
+          `试用：${sale?.trial?.enabled ? '开放' : '关闭'} · 已发 ${sale?.trial?.issued ?? 0} 把 · 每把送 ${sale?.trial?.credits ?? 0.5} 积分（日上限 ${sale?.trial?.dailyQuota ?? 0.1} · ${sale?.trial?.rpm ?? 5} 次/分）`,
+        ),
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px', alignItems: 'center', flexWrap: 'wrap' } },
+          h('button', { style: css.btn(false), disabled: busy, onClick: toggleTrial }, sale?.trial?.enabled ? '关闭试用' : '开放在线试用'),
+          sale?.trial?.issued ? h('button', { style: css.btn(false), onClick: resetTrials }, '清空领取记录') : null,
+          h('span', { style: css.mono }, `curl -X POST ${String(sale?.publicUrl || (sale?.urls ?? [])[0] || '').replace(/\/v1$/, '')}/v1/trial -H 'content-type: application/json' -d '{"email":"you@example.com"}'`),
         ),
         h('div', { style: { display: 'flex', gap: '8px', marginBottom: '10px' } },
           h('input', {

@@ -31,6 +31,14 @@
         # 客户接入说明里印的地址；留空则用本机地址列表。
         # 前面挂了 TLS 反代时填 https://api.example.com/v1（见 docs/PUBLIC-SALE.md）。
         salePublicUrl: ''
+        # 在线试用：客户 POST /v1/trial {"email"} 自己领一把小额度密钥。
+        # 一个邮箱一辈子一次，一个地址每个窗口一次；邮箱只存 sha256 摘要。
+        saleTrial: false
+        saleTrialCredits: 0.5
+        saleTrialDaily: 0.1
+        saleTrialRpm: 5
+        # 挂在反代后面才设 true，否则所有客户共用反代 IP，一个试用就把后面全挡住。
+        saleTrustProxy: false
         threads: 8
         startupTimeoutMs: 180000
         # 是否自动挂载同目录的视觉投影器（mmproj）。

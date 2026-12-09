@@ -188,6 +188,17 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 面板：模型列表为空时，「添加本地模型」下面多一个「一键试用（自动装运行时 + 下载 Qwen3-0.6B + 启动）」，运行中显示阶段与字节；失败显示宿主原话。
 - 实测（AMD 780M / Vulkan / 临时 DSH_HOME）：`status.provider.ok = true` → quickstart 下载 396,705,472 字节 → `stage=done「完成：模型已启动并接入模型选择器」` → `running[0].port=8500` → `/health {"status":"ok"}` → provider 只有一条 `local-m-b906275f-…`。把假 ctx 的配置编辑器换成没有 `llm-pi-ai` 行的版本后：`provider = {ok:false, error:"宿主里没有 llm-pi-ai 配置行…"}`、`providerIssues = {"m_b906275f-…":"找不到 llm-pi-ai 配置行，无法自动注册"}`。
 - 教训：后台任务的「完成」必须定义成调用方能依赖的状态（文件在盘上**且**已登记），否则任何 watcher 都会和它抢同一个写入。
+### 在线试用：让客户自己领密钥
+
+- 手动建密钥把拉新卡在你手上：客户得先加微信、你再去面板点一下。开放试用后，`POST /v1/trial {"email":"…"}` 直接回一把 `sk-` 密钥（只回一次），余额和日额度都是小值。
+- 防刷是两侧的：**一个邮箱一辈子一次 + 一个地址每个窗口一次**。只限邮箱没用——邮箱字符串随便编；只限地址也没用——换 IP 就绕。
+- 邮箱只存 `sha256` 摘要（`trialEmailKey`），登记表里没有地址原文：一张试用名单不该变成一张通讯录。
+- `X-Forwarded-For` 是客户端自己写的，默认**不采信**（`saleTrustProxy: false`）。挂在反代后面必须显式打开，否则所有客户共用反代的 IP，第一个试用的人就把后面的全挡住了——反过来，不设这个开关就采信，等于白送绕过。
+- 关闭时 `POST /v1/trial` 回 403 `trial_disabled`，`GET` 仍能读到条款（`enabled: false`），前端可以先问再显示按钮。
+- 顺带补了销售端口的根路径落地页：客户把地址贴进浏览器看到的是价目表和 curl 示例，而不是 `404 unknown_route`。
+- 实测（`trial-e2e.mjs`）：`GET_OFF 200 false` → `POST_DISABLED 403 trial_disabled` → `SET true` → `BAD_EMAIL 400` / `BAD_JSON 400` → `ISSUED 200 sk-p_Wy… 5 0.000007 3` → `TRIAL_CALL 200` → `EMAIL_USED 409 trial_email_used` / `IP_USED 429 trial_ip_used` → `LANDING 200 true true true` → `AFTER_RESET 200` → `CLOSED 403 trial_disabled`。
+- 纯函数 `trialBlocked(trials, ip, emailKey, now, perIpMs)` 先查邮箱再查地址：同一个人重领应当读到「邮箱已领过」，而不是含糊的「今天领过了」。
+
 ### 日额度：按本地日历日自己归零
 
 - 只有「累计额度」不够用：小客户按天买，卖方得每天手动点一次「归零」，忘一天就少收一天的钱。
