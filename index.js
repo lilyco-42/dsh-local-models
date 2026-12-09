@@ -10,7 +10,7 @@
  * extra argv, binary auto-discovery, and a CPU-only fallback.
  */
 
-import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { chmod, copyFile, readFile, readdir, rename, rm, stat, unlink } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import { freemem, homedir, networkInterfaces, totalmem } from 'node:os'
@@ -1732,7 +1732,6 @@ export function apply(ctx, config = {}) {
   // customer keys, and forwards with the model's own key.
 
   let saleServer = null
-  let saleSavedAt = 0
 
   const saleKeys = (state) => {
     if (!Array.isArray(state.saleKeys)) state.saleKeys = []
@@ -1780,6 +1779,17 @@ export function apply(ctx, config = {}) {
 
   const saleHits = new Map()
 
+  /** One JSON line per served call: the invoice trail the counts cannot give. */
+  const saleLedgerPath = () => join(storeDir, 'sale-ledger.jsonl')
+
+  const writeLedger = (line) => {
+    try {
+      appendFileSync(saleLedgerPath(), JSON.stringify(line) + '\n', { mode: 0o600 })
+    } catch {
+      /* a full disk must not fail a paid call; the counters still hold */
+    }
+  }
+
   /** Credits per million tokens; a per-key override wins over the global price. */
   const salePrice = (state) => ({
     input: Number(state.salePricing?.input ?? 1.5),
@@ -1790,7 +1800,7 @@ export function apply(ctx, config = {}) {
    * Book one served call: counters always, credits only on a metered key.
    * Returns the numbers the response headers report.
    */
-  const saleCharge = (digest, promptTokens, completionTokens) => {
+  const saleCharge = (digest, promptTokens, completionTokens, meta = {}) => {
     try {
       const state = load()
       const entry = saleKeys(state).find((k) => k.hash === digest)
@@ -1805,10 +1815,21 @@ export function apply(ctx, config = {}) {
       entry.lastCost = cost
       entry.lastUsedAt = new Date().toISOString()
       if (entry.credits != null) entry.credits = Number((Number(entry.credits) - cost).toFixed(6))
-      if (Date.now() - saleSavedAt > 1000) {
-        saleSavedAt = Date.now()
-        save(state)
-      }
+      writeLedger({
+        at: entry.lastUsedAt,
+        keyId: entry.id,
+        label: entry.label ?? '',
+        prefix: entry.prefix ?? '',
+        model: meta.model ?? '',
+        promptTokens,
+        completionTokens,
+        credits: cost,
+        balance: entry.credits ?? null,
+        stream: Boolean(meta.stream),
+      })
+      // Never throttle a charge: a skipped write would silently refund the call
+      // and leave the counters one behind the ledger.
+      save(state)
       return { credits: cost, balance: entry.credits ?? null }
     } catch {
       /* counters are best-effort; a failed write must not break the call */
@@ -1877,7 +1898,13 @@ export function apply(ctx, config = {}) {
   const saleError = (res, failure) => saleSend(res, failure.status, { error: { type: 'invalid_request_error', code: failure.code, message: failure.message } })
 
   /** Count what a finished response cost, from its usage block or by estimate. */
-  const saleSettle = (digest, requestBody, captured) => {
+  const saleSettle = (digest, requestBody, captured, stream = false) => {
+    let model = ''
+    try {
+      model = String(JSON.parse(requestBody)?.model ?? '')
+    } catch {
+      /* a body that is not JSON still gets billed by estimate */
+    }
     let promptTokens = 0
     let completionTokens = 0
     const usage = [...String(captured).matchAll(/"usage"\s*:\s*(\{[^{}]*\})/g)].pop()
@@ -1894,7 +1921,7 @@ export function apply(ctx, config = {}) {
       promptTokens = estimateTokens(requestBody)
       completionTokens = estimateTokens(captured)
     }
-    return saleCharge(digest, promptTokens, completionTokens)
+    return saleCharge(digest, promptTokens, completionTokens, { model, stream })
   }
 
   const saleForward = (req, res, url, auth, requestBody, target) => {
@@ -1918,7 +1945,7 @@ export function apply(ctx, config = {}) {
           })
           up.on('end', () => {
             res.end()
-            if ((up.statusCode ?? 500) < 400) saleSettle(auth.digest, requestBody, captured)
+            if ((up.statusCode ?? 500) < 400) saleSettle(auth.digest, requestBody, captured, true)
           })
           up.on('error', () => res.end())
           return
@@ -3132,6 +3159,25 @@ export function apply(ctx, config = {}) {
         entry.credits = Number((Number(entry.credits ?? 0) + delta).toFixed(6))
         save(state)
         return { ok: true, sale: saleState() }
+      }
+
+      // The invoice trail: newest calls first, optionally one key only.
+      case 'saleLedger': {
+        const limit = Math.min(Math.max(Number(args.limit) || 50, 1), 500)
+        const only = typeof args.id === 'string' ? args.id : ''
+        const file = saleLedgerPath()
+        if (!existsSync(file)) return { ok: true, entries: [], total: 0 }
+        const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean)
+        const parsed = []
+        for (const line of lines) {
+          try {
+            const item = JSON.parse(line)
+            if (!only || item.keyId === only) parsed.push(item)
+          } catch {
+            /* a torn line from a killed process is skipped, not fatal */
+          }
+        }
+        return { ok: true, entries: parsed.slice(-limit).reverse(), total: parsed.length }
       }
 
       // Global price for keys that carry no override.

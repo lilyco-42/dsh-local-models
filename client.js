@@ -1653,10 +1653,14 @@ window.__ModuleLoader__.load({
       const [rpm, setRpm] = React.useState('')
       const [fresh, setFresh] = React.useState(null)
       const [pricing, setPricing] = React.useState({ input: '', output: '' })
+      const [ledger, setLedger] = React.useState([])
 
       const refresh = React.useCallback(() => {
         void call({ op: 'sale' }).then((r) => {
           if (r.ok) setSale(r.sale)
+        })
+        void call({ op: 'saleLedger', limit: 20 }).then((r) => {
+          if (r.ok) setLedger(r.entries ?? [])
         })
       }, [])
 
@@ -1813,6 +1817,23 @@ window.__ModuleLoader__.load({
         keys.length
           ? h('div', null, keys.map(keyRow))
           : h('div', { style: css.empty }, '还没有客户密钥。新建一把，把它发给对方就能按量调用。'),
+        ledger.length
+          ? h('div', { style: { marginTop: '14px' } },
+              h('div', { style: { ...css.mono, marginBottom: '6px' } }, '最近调用（新→旧）'),
+              ...ledger.map((item, index) => h('div', { key: (item.at ?? '') + index, style: css.row },
+                h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
+                  h('div', null, `${item.label || item.prefix || '未命名'} · ${item.model || '未指定模型'}`),
+                  h('div', { style: css.mono }, [
+                    String(item.at ?? '').slice(11, 19),
+                    ` · ${item.promptTokens}→${item.completionTokens} tokens`,
+                    item.stream ? ' · 流式' : '',
+                    ' · 扣 ' + Number(item.credits ?? 0).toFixed(6),
+                    item.balance == null ? ' · 不计量' : ' · 余 ' + Number(item.balance).toFixed(6),
+                  ].join('')),
+                ),
+              )),
+            )
+          : null,
       )
     }
 
