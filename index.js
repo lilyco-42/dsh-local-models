@@ -2199,6 +2199,18 @@ export function apply(ctx, config = {}) {
         alive = false
       }
       if (alive) {
+        const owner = Number(model.runtime.ownerPid ?? 0)
+        if (owner && owner !== process.pid) {
+          let ownerAlive = false
+          try {
+            process.kill(owner, 0)
+            ownerAlive = true
+          } catch {
+            ownerAlive = false
+          }
+          // Its owner is still running: this is not an orphan, hands off.
+          if (ownerAlive) continue
+        }
         // Verify it is ours before touching it. Reading the command line used
         // to be a powershell-only call, so on Linux every orphan stayed alive
         // while its record was deleted — the process then held the port with
@@ -2358,7 +2370,10 @@ export function apply(ctx, config = {}) {
     running.set(id, { proc, port, model: model.id })
 
     // Record before waiting: a crash during load must still be reclaimable.
-    model.runtime = { pid: proc.pid, port }
+    // ownerPid lets a second instance (a CLI, another window) tell a live
+    // server apart from a real orphan: killing someone else's model is
+    // worse than leaving a port busy.
+    model.runtime = { pid: proc.pid, port, ownerPid: process.pid }
     model.launch = launch
     // "The model I last started" is what autoStart should bring back, now that
     // the panel no longer offers a separate 设为当前 control.
@@ -2707,7 +2722,9 @@ const saleLiveAdd = (credits) => {
   /** One JSON line per served call: the invoice trail the counts cannot give. */
   const saleLedgerPath = () => join(storeDir, 'sale-ledger.jsonl')
   // Headers a browser client is allowed to read back from a cross-site call.
-const CORS_EXPOSE = 'x-lain42-credits, x-lain42-balance, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset, retry-after'
+// Both spellings: this plugin writes x-sale-*, the separate seller gateway
+// writes x-lain42-*; a shop behind either one should be readable by the same page.
+const CORS_EXPOSE = 'x-sale-credits, x-sale-balance, x-lain42-credits, x-lain42-balance, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset, retry-after'
 const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
   const LEDGER_KEEP_FILES = 12
   const LEDGER_READ_BYTES = 8 * 1024 * 1024
@@ -3642,7 +3659,7 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
       '<ul>',
       '  <li>模型跑在本机显卡上，同一时刻只处理一个请求：多出来的请求在模型侧排队，不会丢。</li>',
       '  <li>卖家可以给每把密钥设并发上限，超出的请求立刻返回 <code>429 too_many_inflight</code>（带 <code>retry-after</code>），这样别人的对话不会被你的批处理堵住。</li>',
-      '  <li>流式与非流式都支持；非流式响应头 <code>x-lain42-credits</code> 是本次花费、<code>x-lain42-balance</code> 是剩余额度。</li>',
+      '  <li>流式与非流式都支持；非流式响应头 <code>x-sale-credits</code> 是本次花费、<code>x-sale-balance</code> 是剩余额度。</li>',
       '  <li>中途断开连接不计费：已经吐出的 token 才计价，没人看的回答不烧钱。</li>',
       '  <li>不计量（没设余额）的密钥不扣费；本分钟剩余次数在 <code>x-ratelimit-*</code> 响应头里。</li>',
       '  <li>浏览器直接调用需要卖家把来源加进跨域清单；没加时页面会看到 CORS 报错，不是密钥的问题。</li>',
@@ -3721,8 +3738,8 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
       "    }",
       "    var choice = data && data.choices && data.choices[0] ? data.choices[0].message : null",
       "    show((choice && (choice.content || choice.reasoning_content)) || \"（模型没有返回正文）\")",
-      "    var used = res.headers.get(\"x-lain42-credits\")",
-      "    var left = res.headers.get(\"x-lain42-balance\")",
+      "    var used = res.headers.get(\"x-sale-credits\")",
+      "    var left = res.headers.get(\"x-sale-balance\")",
       "    var parts = []",
       "    if (used !== null) parts.push(\"这次 \" + used + \" 积分\")",
       "    if (left !== null) parts.push(\"剩余 \" + left + \" 积分\")",

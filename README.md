@@ -351,6 +351,21 @@ node tools/serve-sale.mjs --store ~/.dsh-sale/local-models --port 8890 \
 
 `--trial` 让陌生人在落地页领一把试用密钥（每邮箱一次、每地址一天一次），`--buy` 让 `/buy` 真的能下单——两个开关都开，陌生人的路径就是完整的：落地页 → 领试用 → 调用 → 余额见底 → 下单 → 卖家确认收款 → 页面取密钥。只开试用不开购买是死路：客户用完积分没有地方付钱。
 
+收款这一步不用开面板：节点自身的命令行就能查单、确认、取消，适合 SSH 上去干一把就退。
+
+```bash
+# 看所有订单（paypal/微信转完账以后对一下）
+node tools/serve-sale.mjs --store ~/.dsh-sale/local-models --orders | jq '.orders[] | {id,status,credits,yuan,email}'
+
+# 确认收款 —— 密钥立刻生成，客户在 /v1/buy 用订单号取（只显示一次）
+node tools/serve-sale.mjs --store ~/.dsh-sale/local-models --confirm ORDMXG7DS2H-B3PS
+
+# 收款超时/客户改主意就取消
+node tools/serve-sale.mjs --store ~/.dsh-sale/local-models --cancel ORDMXG7DS2H-B3PS
+```
+
+命令行进程会和常驻节点共用同一个 store：它启动时的孤儿回收只清理**主人已退出**的模型（`runtime.ownerPid` 还活着就放手），所以确认收款不会把正在服务的模型带走。stdout 是纯 JSON（日志走 stderr），可以直接喂给 `jq`。
+
 ### 计费：积分、余额、限速
 
 价格单位是「积分 / 百万 token」，1 元 = 10 积分，与面板上其他地方一致。默认输入 1.5、输出 6；新建密钥时可以单独给这把密钥设一个价（`inputPerM` / `outputPerM`），也可以留着用全局价。
