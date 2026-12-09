@@ -188,6 +188,13 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 面板：模型列表为空时，「添加本地模型」下面多一个「一键试用（自动装运行时 + 下载 Qwen3-0.6B + 启动）」，运行中显示阶段与字节；失败显示宿主原话。
 - 实测（AMD 780M / Vulkan / 临时 DSH_HOME）：`status.provider.ok = true` → quickstart 下载 396,705,472 字节 → `stage=done「完成：模型已启动并接入模型选择器」` → `running[0].port=8500` → `/health {"status":"ok"}` → provider 只有一条 `local-m-b906275f-…`。把假 ctx 的配置编辑器换成没有 `llm-pi-ai` 行的版本后：`provider = {ok:false, error:"宿主里没有 llm-pi-ai 配置行…"}`、`providerIssues = {"m_b906275f-…":"找不到 llm-pi-ai 配置行，无法自动注册"}`。
 - 教训：后台任务的「完成」必须定义成调用方能依赖的状态（文件在盘上**且**已登记），否则任何 watcher 都会和它抢同一个写入。
+### 客户接入说明：卖的时候少打字
+
+- 建密钥成功后，面板下方直接给出可复制的 Markdown：`BASE_URL`、`API_KEY`、一行 curl、计费口径、`/v1/me` 用法；老密钥点行内「说明」也能生成（明文只剩前缀，契约里写清「创建时显示一次」）。
+- 文案在 `inviteFor()` 里生成，价格与 URL 都从 `sale.pricing` / `sale.urls` 现取——改价之后老文案不会继续报旧价。
+- curl 写成单行、不折行：Markdown 里 `\` 续行粘到微信会断，单行反而能直接跑。
+- `copyText()` 先判 `navigator.clipboard`，没有就提示手动选中；`navigator` 在旧 webview/脚本环境里可能整个缺失，所以是 `typeof navigator === 'undefined'` 而非 `!navigator.clipboard`。
+
 ### 额度：周期花费到顶就停
 
 - 密钥字段 `quota`（null=不限）与 `spent`（本周期累计花费），判定收在导出的纯函数 `saleQuotaReached(entry)` 里，`test/sale-quota.test.mjs` 4 条覆盖边界（相等算到顶、缺 `spent` 当 0 而不是 NaN）。

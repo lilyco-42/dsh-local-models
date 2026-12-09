@@ -1652,6 +1652,7 @@ window.__ModuleLoader__.load({
       const [credits, setCredits] = React.useState('')
       const [rpm, setRpm] = React.useState('')
       const [quota, setQuota] = React.useState('')
+      const [invite, setInvite] = React.useState(null)
       const [fresh, setFresh] = React.useState(null)
       const [pricing, setPricing] = React.useState({ input: '', output: '' })
       const [ledger, setLedger] = React.useState([])
@@ -1774,6 +1775,47 @@ window.__ModuleLoader__.load({
         '把它发给客户；插件只存哈希，丢了只能重新建一把。',
       )
 
+      /**
+       * The text a seller actually pastes into WeChat. Kept next to the panel
+       * so the price and the URL in it cannot drift from what the proxy enforces.
+       */
+      const inviteFor = (key, label, pricing) => {
+        const base = (sale?.urls ?? [])[0] ?? `http://127.0.0.1:${sale?.port ?? 8890}/v1`
+        const price = pricing ?? sale?.pricing ?? { input: 1.5, output: 6 }
+        const model = sale?.keys?.find((k) => k.models?.length)?.models?.[0] ?? 'local/…'
+        const shown = key ?? 'sk-（创建时显示一次）'
+        return [
+          `模型接口（${label || '客户'}）：`,
+          '',
+          '```',
+          `BASE_URL=${base}`,
+          `API_KEY=${shown}`,
+          '```',
+          '',
+          'curl 试一下（一行就够）：',
+          '',
+          '```bash',
+          `curl -X POST ${base}/chat/completions -H 'authorization: Bearer ${shown}' -H 'content-type: application/json' -d '{"model":"${model}","messages":[{"role":"user","content":"你好"}]}'`,
+          '```',
+          '',
+          `计费：输入 ${price.input} 积分 / 百万 token，输出 ${price.output} 积分 / 百万 token（1 元 = 10 积分）。`,
+          'OpenAI 兼容：base_url 填 BASE_URL、api_key 填 API_KEY，SDK 不用改。',
+          '响应头 x-sale-credits 是本次花费、x-sale-balance 是剩余积分；GET /v1/me 查余额与用量。',
+        ].join('\n')
+      }
+
+      const copyText = (text) => {
+        // Older webviews ship no clipboard API; the textarea stays selectable.
+        const clip = typeof navigator === 'undefined' ? null : navigator.clipboard
+        if (!clip || typeof clip.writeText !== 'function') {
+          return setNotice('浏览器没有剪贴板权限，请手动选中上面的文本复制')
+        }
+        void clip.writeText(text).then(
+          () => setNotice('接入说明已复制'),
+          () => setNotice('复制失败，请手动选中文本'),
+        )
+      }
+
       const keyRow = (entry) => h('div', { key: entry.id, style: css.row },
         h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
           h('div', null, entry.label || '未命名'),
@@ -1789,6 +1831,7 @@ window.__ModuleLoader__.load({
               : ` · 本周期 ${Number(entry.spent ?? 0).toFixed(6)} / ${Number(entry.quota).toFixed(6)} 积分`
           ].join('')),
         ),
+        h('button', { style: css.btn(false), onClick: () => setInvite({ key: entry.prefix + '…', label: entry.label }) }, '说明'),
         entry.quota == null ? null : h('button', { style: css.btn(false), onClick: () => resetQuota(entry) }, '归零'),
         h('button', { style: css.btn(false), onClick: () => topUp(entry, 100) }, '+100'),
         h('button', { style: css.btn(false), onClick: () => flip(entry) }, entry.disabled ? '启用' : '停用'),
@@ -1866,6 +1909,31 @@ window.__ModuleLoader__.load({
           h('button', { style: css.btn(false), disabled: busy, onClick: create }, '新建密钥'),
         ),
         freshLine,
+        fresh
+          ? h('div', { style: { marginTop: '8px', marginBottom: '12px' } },
+              h('div', { style: { ...css.mono, marginBottom: '6px' } }, '客户接入说明：'),
+              h('textarea', {
+                readOnly: true,
+                value: inviteFor(fresh, label || '客户'),
+                rows: 14,
+                style: { ...css.tierInput, width: '100%', fontFamily: 'monospace', fontSize: '12px' },
+              }),
+              h('button', { style: css.btn(false), onClick: () => copyText(inviteFor(fresh, label || '客户')) }, '复制说明'),
+            )
+          : null,
+        invite
+          ? h('div', { style: { marginTop: '10px', marginBottom: '12px' } },
+              h('div', { style: { ...css.mono, marginBottom: '6px' } }, `接入说明（${invite.label || '客户'}）：`),
+              h('textarea', {
+                readOnly: true,
+                value: inviteFor(invite.key, invite.label),
+                rows: 14,
+                style: { ...css.tierInput, width: '100%', fontFamily: 'monospace', fontSize: '12px' },
+              }),
+              h('button', { style: css.btn(false), onClick: () => copyText(inviteFor(invite.key, invite.label)) }, '复制说明'),
+              h('button', { style: { ...css.btn(false), marginLeft: '8px' }, onClick: () => setInvite(null) }, '关闭'),
+            )
+          : null,
         keys.length
           ? h('div', null, keys.map(keyRow))
           : h('div', { style: css.empty }, '还没有客户密钥。新建一把，把它发给对方就能按量调用。'),
