@@ -11,7 +11,7 @@
  */
 
 import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { readFile, readdir, rename, stat, unlink } from 'node:fs/promises'
+import { chmod, copyFile, readFile, readdir, rename, rm, stat, unlink } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import { freemem, homedir, networkInterfaces, totalmem } from 'node:os'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -51,6 +51,9 @@ const DEFAULTS = {
   // Hugging Face access token, only needed for gated or private repositories.
   // $HF_TOKEN / $HUGGING_FACE_HUB_TOKEN are read when this is empty.
   hfToken: '',
+  // llama.cpp release the panel installs when no llama-server exists yet.
+  // Empty keeps RUNTIME_BUILD; set a tag such as b13100 to move it.
+  llamaBuild: '',
   // Default relay for the panel's one-click provider setup. Empty disables the
   // prefill but the field stays usable.
   relayUrl: 'https://dev.lain42.top/relay/v1',
@@ -171,6 +174,109 @@ async function hfApiGet(cfg, path, timeoutMs = 20000) {
   throw new Error(lastError || 'Hugging Face API 请求失败')
 }
 
+/**
+ * llama.cpp release downloaded when a machine has no llama-server yet.
+ *
+ * A plugin that only runs when the user has already built llama.cpp is not
+ * "works on install". This table mirrors install.sh so the panel and the
+ * script fetch the same release for the same platform.
+ */
+const RUNTIME_REPO = 'ggml-org/llama.cpp'
+const RUNTIME_BUILD = 'b13070'
+const RUNTIME_PROXIES = ['https://gh-proxy.com/', 'https://ghfast.top/']
+
+/** Backend implied by the platform; '' when the caller must decide. */
+function runtimeBackend(backend, platform = process.platform) {
+  if (platform === 'darwin') return 'metal'
+  const value = String(backend ?? '').toLowerCase()
+  return ['cuda', 'vulkan', 'rocm', 'cpu', 'metal'].includes(value) ? value : ''
+}
+
+/** Asset-name pattern for one platform / arch / backend combination. */
+function runtimeAssetPattern(platform, arch, backend) {
+  const pick = runtimeBackend(backend, platform)
+  if (platform === 'linux') {
+    if (arch === 'arm64') return /bin-ubuntu-arm64\.tar\.gz$/
+    if (pick === 'cuda') return /bin-ubuntu-cuda-[\d.]+-x64\.tar\.gz$/
+    if (pick === 'rocm') return /bin-ubuntu-rocm-[\d.]+-x64\.tar\.gz$/
+    if (pick === 'vulkan') return /bin-ubuntu-vulkan-x64\.tar\.gz$/
+    return /bin-ubuntu-x64\.tar\.gz$/
+  }
+  if (platform === 'darwin') {
+    return arch === 'arm64' ? /bin-macos-arm64\.tar\.gz$/ : /bin-macos-x64\.tar\.gz$/
+  }
+  if (platform === 'win32') {
+    if (arch === 'arm64') return /bin-win-cpu-arm64\.zip$/
+    if (pick === 'cuda') return /bin-win-cuda-[\d.]+-x64\.zip$/
+    if (pick === 'vulkan') return /bin-win-vulkan-x64\.zip$/
+    return /bin-win-cpu-x64\.zip$/
+  }
+  return null
+}
+
+/**
+ * Asset name built from the table alone, for the kinds whose name carries no
+ * toolchain version (vulkan / cpu / metal). Null when only the release API
+ * can name it, so the caller reports that instead of guessing a URL.
+ */
+function runtimeAssetName(build, platform, arch, backend) {
+  const pick = runtimeBackend(backend, platform)
+  const tag = `llama-${build}-`
+  if (platform === 'linux') {
+    if (arch === 'arm64') return `${tag}bin-ubuntu-arm64.tar.gz`
+    if (pick === 'vulkan') return `${tag}bin-ubuntu-vulkan-x64.tar.gz`
+    if (pick === 'cpu' || !pick) return `${tag}bin-ubuntu-x64.tar.gz`
+    return null
+  }
+  if (platform === 'darwin') {
+    return arch === 'arm64' ? `${tag}bin-macos-arm64.tar.gz` : `${tag}bin-macos-x64.tar.gz`
+  }
+  if (platform === 'win32') {
+    if (arch === 'arm64') return `${tag}bin-win-cpu-arm64.zip`
+    if (pick === 'vulkan') return `${tag}bin-win-vulkan-x64.zip`
+    if (pick === 'cpu' || !pick) return `${tag}bin-win-cpu-x64.zip`
+    return null
+  }
+  return null
+}
+
+/** Download URLs for one asset: GitHub first, then the China proxies. */
+function runtimeUrls(build, name) {
+  const base = `https://github.com/${RUNTIME_REPO}/releases/download/${build}/${name}`
+  return [...new Set([base, ...RUNTIME_PROXIES.map((proxy) => proxy + base)])]
+}
+
+/**
+ * Resolve the asset for this machine through the release API, then fall back
+ * to the table. The API is the only way to name a cuda or rocm asset, because
+ * those embed the toolchain version; a table entry is used only when the API
+ * cannot be reached and the name is deterministic.
+ */
+async function resolveRuntimeAsset(build, platform, arch, backend) {
+  const pattern = runtimeAssetPattern(platform, arch, backend)
+  let lastError = '运行平台不受支持'
+  if (pattern) {
+    for (const base of ['https://api.github.com', ...RUNTIME_PROXIES.map((p) => `${p}https://api.github.com`)]) {
+      try {
+        const res = await fetch(`${base}/repos/${RUNTIME_REPO}/releases/tags/${build}`, {
+          headers: { accept: 'application/vnd.github+json' },
+          signal: AbortSignal.timeout(20000),
+        })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const release = await res.json()
+        const assets = Array.isArray(release.assets) ? release.assets : []
+        const hit = assets.filter((item) => pattern.test(String(item.name))).sort((a, b) => String(a.name).localeCompare(String(b.name)))[0]
+        if (hit) return { name: String(hit.name), url: String(hit.browser_download_url ?? '') }
+        lastError = `构建 ${build} 里没有匹配 ${pattern} 的资产`
+      } catch (error) {
+        lastError = String(error?.message ?? error)
+      }
+    }
+  }
+  const name = runtimeAssetName(build, platform, arch, backend)
+  if (name) return { name, url: '' }
+  throw new Error(`找不到可用的 llama.cpp 构建：${lastError}`)
+}
 /** Read a JSON file, returning `fallback` when it is absent or unreadable. */
 function readJson(path, fallback) {
   try {
@@ -429,6 +535,20 @@ async function detectAmdBudget() {
 
 /** Everything the budget engine needs to know about this machine. */
 async function detectHardware() {
+  if (process.platform === 'darwin') {
+    const system = await systemBudgetMiB()
+    // Apple silicon shares one pool between CPU and GPU, so the budget is a
+    // slice of system RAM rather than a dedicated VRAM figure. 0.65 of total
+    // keeps the desktop responsive and still fits a 7B in q4 on 16 GB.
+    const budgetMiB = Math.max(1024, Math.round(system.totalMiB * 0.65))
+    return {
+      vramMiB: budgetMiB,
+      freeMiB: Math.min(budgetMiB, system.freeMiB),
+      source: 'unified-memory',
+      name: process.arch === 'arm64' ? 'Apple Silicon' : 'Mac',
+      backend: 'metal',
+    }
+  }
   const nvidia = await runQuiet('nvidia-smi', [
     '--query-gpu=name,memory.total,memory.free',
     '--format=csv,noheader,nounits',
@@ -556,6 +676,155 @@ export function apply(ctx, config = {}) {
    * A failed attempt leaves its `.part` in place so the next one resumes.
    */
   const downloads = new Map()
+
+  /** Progress of the last runtime install; one at a time. */
+  let runtimeJob = null
+
+  /** Depth-first search for llama-server inside an extracted release tree. */
+  const findRuntimeBin = async (root, depth = 3) => {
+    const exe = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server'
+    const queue = [{ dir: root, level: 0 }]
+    while (queue.length) {
+      const { dir, level } = queue.shift()
+      let names = []
+      try {
+        names = await readdir(dir)
+      } catch {
+        continue
+      }
+      if (names.includes(exe)) return join(dir, exe)
+      if (level >= depth) continue
+      for (const name of names) {
+        if (name.startsWith('.')) continue
+        const child = join(dir, name)
+        try {
+          if (!(await stat(child)).isDirectory()) continue
+        } catch {
+          continue
+        }
+        queue.push({ dir: child, level: level + 1 })
+      }
+    }
+    return null
+  }
+
+  /**
+   * Download and unpack a llama.cpp release next to the models.
+   *
+   * This is what makes a bare plugin install usable: without it the panel can
+   * only report "找不到 llama-server" and ask the user to build one. The binary
+   * lands in `<modelsDir>/bin`, exactly where resolveServerExe() looks first,
+   * so nothing else has to be configured afterwards.
+   */
+  const installRuntime = (args = {}) => {
+    if (runtimeJob?.state === 'running') return { ok: true, already: true }
+    const platform = process.platform
+    const arch = process.arch === 'arm64' ? 'arm64' : 'x64'
+    const controller = new AbortController()
+    const job = {
+      state: 'running',
+      stage: '准备',
+      file: '',
+      url: '',
+      backend: '',
+      received: 0,
+      total: 0,
+      error: '',
+      version: '',
+      path: '',
+      controller,
+    }
+    runtimeJob = job
+    void (async () => {
+      try {
+        const hardware = await detectHardware()
+        const chosen = String(args.backend ?? '').trim()
+        const backend = runtimeBackend(
+          chosen || (cfg.backend === 'auto' ? hardware?.backend : cfg.backend),
+          platform,
+        )
+        job.backend = backend || 'cpu'
+        const build = String(cfg.llamaBuild || RUNTIME_BUILD).trim() || RUNTIME_BUILD
+        job.stage = '查找构建'
+        const asset = await resolveRuntimeAsset(build, platform, arch, backend)
+        job.file = asset.name
+        const dir = join(storeDir, '.runtime')
+        const outDir = join(dir, 'extract')
+        mkdirSync(dir, { recursive: true })
+        const archive = join(dir, asset.name)
+        const part = `${archive}.part`
+        job.stage = '下载'
+        let lastError = ''
+        let downloaded = false
+        for (const url of [...(asset.url ? [asset.url] : []), ...runtimeUrls(build, asset.name)]) {
+          job.url = url
+          try {
+            await fetchInto(url, part, { bytes: 0 }, job)
+            downloaded = true
+            break
+          } catch (error) {
+            if (controller.signal.aborted) throw error
+            lastError = String(error?.message ?? error)
+          }
+        }
+        if (!downloaded) throw new Error(`下载失败：${lastError || '所有镜像都失败了'}`)
+        await rename(part, archive)
+        job.stage = '解包'
+        await rm(outDir, { recursive: true, force: true })
+        mkdirSync(outDir, { recursive: true })
+        if (/\.zip$/i.test(asset.name)) {
+          if (process.platform === 'win32') {
+            await execFileAsync(
+              'powershell',
+              ['-NoProfile', '-Command',
+               `Expand-Archive -LiteralPath '${archive}' -DestinationPath '${outDir}' -Force`],
+              { timeout: 600000, windowsHide: true },
+            )
+          } else {
+            await execFileAsync('unzip', ['-o', '-q', archive, '-d', outDir], { timeout: 600000 })
+          }
+        } else {
+          await execFileAsync('tar', ['-xzf', archive, '-C', outDir], { timeout: 600000 })
+        }
+        const found = await findRuntimeBin(outDir)
+        if (!found) throw new Error('压缩包里没有 llama-server')
+        job.stage = '安装'
+        const binDir = join(storeDir, 'bin')
+        mkdirSync(binDir, { recursive: true })
+        const target = join(binDir, basename(found))
+        // The shared libraries must travel with the binary: a release tarball
+        // links libggml* relatively, so copying only the executable yields a
+        // binary that cannot start.
+        const libNames = new Set()
+        for (const from of [dirname(found), join(dirname(found), '..')]) {
+          let names = []
+          try {
+            names = await readdir(from)
+          } catch {
+            continue
+          }
+          for (const name of names) {
+            if (name === basename(found) || /\.(so(\.\d+)*|dylib|dll)$/i.test(name)) libNames.add(join(from, name))
+          }
+        }
+        for (const file of libNames) await copyFile(file, join(binDir, basename(file)))
+        await chmod(target, 0o755)
+        job.stage = '校验'
+        // llama-server prints its banner on stderr, so both streams are read.
+        const version = await execFileAsync(target, ['--version'], { timeout: 60000 })
+        job.version = String(version.stdout || version.stderr || '').trim().split('\n')[0]
+        job.path = target
+        job.state = 'done'
+        await unlink(archive).catch(() => {})
+        await unlink(part).catch(() => {})
+        await rm(outDir, { recursive: true, force: true })
+      } catch (error) {
+        job.state = controller.signal.aborted ? 'cancelled' : 'error'
+        job.error = String(error?.message ?? error)
+      }
+    })()
+    return { ok: true }
+  }
 
   /** Stream one URL into `part`, resuming from whatever is already there. */
   const fetchInto = async (url, part, entry, job) => {
@@ -1838,6 +2107,9 @@ export function apply(ctx, config = {}) {
       case 'connect':
         return connectProvider(args)
 
+      case 'installRuntime':
+        return installRuntime(args)
+
       case 'hfSearch':
         return hfSearch(args)
 
@@ -2335,6 +2607,23 @@ export function apply(ctx, config = {}) {
           // configuration when the binary sits on PATH.
           serverExe: resolvedExe ?? '',
           serverExeFound: Boolean(resolvedExe),
+          // Progress of the last in-panel runtime install, so the button can
+          // show bytes and stage without a second request.
+          runtime: runtimeJob
+            ? {
+                state: runtimeJob.state,
+                stage: runtimeJob.stage,
+                file: runtimeJob.file,
+                url: runtimeJob.url,
+                backend: runtimeJob.backend,
+                received: runtimeJob.received,
+                total: runtimeJob.total,
+                error: runtimeJob.error,
+                version: runtimeJob.version,
+                path: runtimeJob.path,
+              }
+            : null,
+          llamaBuild: String(cfg.llamaBuild || RUNTIME_BUILD),
           hardware,
           // Why the last launch-parameter derivation failed, per model. Without
           // it the panel could only say "cannot start" and never why.
