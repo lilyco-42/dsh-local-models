@@ -412,6 +412,8 @@ curl -s http://127.0.0.1:8890/v1/statement -H 'Authorization: Bearer sk-…'   #
 
 恢复：面板「售卖 → 导入备份」把那份 JSON 贴回去——只补密钥、收款记录、价格与试用设置，模型和流水不动；已存在的密钥保留当前余额（文件比备份新），同哈希不会重复添加，重复导入是安全的。客户拿到的那把密钥在恢复后立刻又能用，因为恢复的是哈希，明文从来没进过备份。
 
+有效期：新建密钥时填「有效期（天）」，空着就是永久；密钥行显示「剩 N 天 / 已过期」，可一键「续 30 天」或改回「永久」。到期后调用返回 `403 key_expired`（余额、`/v1/me`、`/v1/statement`、`/account` 仍然可看），余额不被清理——续期立刻恢复，适合卖月卡。试用券默认 7 天（`saleTrialDays`），到期与用完余额都会失效。
+
 ```bash
 curl -si http://127.0.0.1:8890/v1/chat/completions -H 'Authorization: Bearer sk-…' \
   -H 'content-type: application/json' -d '{"model":"local/m_x","messages":[{"role":"user","content":"hi"}]}' \

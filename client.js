@@ -1764,6 +1764,8 @@ window.__ModuleLoader__.load({
       // Cap on requests this key may hold open at once (0 = no cap).
       const [concurrent, setConcurrent] = React.useState('')
       const [allow, setAllow] = React.useState('')
+      // Days are the seller-friendly form; empty keeps the key permanent.
+      const [expiryDays, setExpiryDays] = React.useState('')
       const [restoreOpen, setRestoreOpen] = React.useState(false)
       const [restoreText, setRestoreText] = React.useState('')
       const [invite, setInvite] = React.useState(null)
@@ -1844,7 +1846,7 @@ window.__ModuleLoader__.load({
         const inFlight = concurrent.trim() === '' ? 0 : Number(concurrent)
         // `local/*` is what a seller actually types; the host turns it into a regex.
         const allowed = allow.split(',').map((one) => one.trim()).filter(Boolean)
-        void call({ op: 'saleKeyCreate', label, credits: balanceCap, rpm: limit, quota: periodQuota, dailyQuota: dayQuota, concurrency: inFlight, models: allowed }).then((r) => {
+        void call({ op: 'saleKeyCreate', label, credits: balanceCap, rpm: limit, quota: periodQuota, dailyQuota: dayQuota, concurrency: inFlight, models: allowed, days: expiryDays }).then((r) => {
           setBusy(false)
           if (!r.ok) return setNotice(r.error ?? '创建失败')
           setSale(r.sale)
@@ -2027,6 +2029,22 @@ window.__ModuleLoader__.load({
         ].join('\n')
       }
 
+      // "剩 3 天" reads better than a timestamp, and "已过期" must be loud:
+      // the customer already got 403 by the time the seller opens this panel.
+      const expiryText = (entry) => {
+        if (!entry.expiresAt) return '永久'
+        const left = Math.ceil((Number(entry.expiresAt) - Date.now()) / 86400000)
+        return left > 0 ? `剩 ${left} 天` : '已过期'
+      }
+
+      const extend = (entry, days) => {
+        void call({ op: 'saleKeyExpire', id: entry.id, days }).then((r) => {
+          if (!r?.ok) return setNotice(r?.error || '续期失败')
+          setSale(r.sale)
+          setNotice(days === 0 ? '已改为永久' : `已延长 ${days} 天`)
+        })
+      }
+
       const copyText = (text) => {
         // Older webviews ship no clipboard API; the textarea stays selectable.
         const clip = typeof navigator === 'undefined' ? null : navigator.clipboard
@@ -2047,6 +2065,7 @@ window.__ModuleLoader__.load({
             entry.rpm ? `限 ${entry.rpm} 次/分` : '不限速',
             // Live count first: seeing 2/2 explains a 429 without a log dive.
             entry.concurrency ? ` · 并发 ${entry.inflight ?? 0}/${entry.concurrency}` : entry.inflight ? ` · 在途 ${entry.inflight}` : '',
+            ` · ${expiryText(entry)}`,
             ` · 上次 ${Number(entry.lastCost ?? 0).toFixed(6)} 积分`,
             entry.lastCost && entry.credits != null
               ? ` · 约还能跑 ${Math.floor(Number(entry.credits) / Math.max(entry.lastCost, 1e-9))} 次`
@@ -2070,6 +2089,8 @@ window.__ModuleLoader__.load({
             })
           },
         }, '对账单'),
+        h('button', { style: css.btn(false), onClick: () => extend(entry, 30) }, '续 30 天'),
+        entry.expiresAt ? h('button', { style: css.btn(false), onClick: () => extend(entry, 0) }, '永久') : null,
         entry.quota == null ? null : h('button', { style: css.btn(false), onClick: () => resetQuota(entry) }, '归零'),
         h('button', { style: css.btn(false), onClick: () => topUp(entry, 100) }, '+100'),
         h('button', { style: css.btn(false), onClick: () => topUp(entry, -100) }, '−100'),
@@ -2219,6 +2240,12 @@ window.__ModuleLoader__.load({
             placeholder: '并发，空=不限',
             onChange: (event) => setConcurrent(event.target.value),
             style: { ...css.tierInput, width: '110px' },
+          }),
+          h('input', {
+            value: expiryDays,
+            placeholder: '有效期（天），空=永久',
+            onChange: (event) => setExpiryDays(event.target.value),
+            style: { ...css.tierInput, width: '150px' },
           }),
           h('input', {
             value: allow,
