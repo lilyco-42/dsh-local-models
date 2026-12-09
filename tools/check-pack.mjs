@@ -17,6 +17,7 @@ const REQUIRED = [
   'locale/zh.json',
   'locale/en.json',
   'tools/connect-relay.mjs',
+  'tools/serve-sale.mjs',
   'tools/check-assets.mjs',
 ]
 
