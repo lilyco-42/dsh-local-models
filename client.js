@@ -123,6 +123,7 @@ window.__ModuleLoader__.load({
         'lan.aria': '局域网访问',
         'notice.copied': '已复制到剪贴板',
         'sale.topupNote': '充值备注，例如 微信转账 30 元（下一笔充值会记上）',
+        'sale.create': '新建密钥',
         'sale.noKeys': '还没有客户密钥。新建一把，把它发给对方就能按量调用。',
         'sale.balanceInline': ' · 余 {n}',
         'sale.unmeteredInline': ' · 不计量',
@@ -222,6 +223,22 @@ window.__ModuleLoader__.load({
         'sale.backedUp': '已备份 {keys} 把密钥、{ledger} 条流水（{kb} KB）',
         'sale.reportToday': '今日 {calls} 次调用 · {tokens} tokens · {credits} 积分',
         'sale.reportTotal': ' · 累计 {calls} 次 / {credits} 积分',
+        'sale.readyTitle': '开店清单 {done}/{total}',
+        'sale.readyAll': '开店清单：全部就绪（{total} 项）',
+        'sale.ready.runtime': '已装 llama-server',
+        'sale.ready.model': '有可用模型',
+        'sale.ready.running': '有模型在跑',
+        'sale.ready.selling': '售卖端口已开',
+        'sale.ready.publicUrl': '已填对外地址',
+        'sale.ready.keys': '已发客户密钥',
+        'sale.ready.entry': '有自助入口（试用或购买）',
+        'sale.ready.hint.runtime': '找不到 llama-server：点上面的「下载运行时」，或在配置里指 serverExe',
+        'sale.ready.hint.model': '还没有模型：去「市场」下一个，或在「已安装」里添加本地文件',
+        'sale.ready.hint.running': '模型都停着：启动一个，客户才有东西可调',
+        'sale.ready.hint.selling': '点上面的「开始对外销售」',
+        'sale.ready.hint.publicUrl': '填「对外地址」，客户要靠它访问（反代 https 或局域网 IP）',
+        'sale.ready.hint.keys': '在下面发一把密钥，一个客户一把',
+        'sale.ready.hint.entry': '开放试用或购买，陌生人才进得来',
         'sale.freshKey': '新密钥（只显示这一次）：{key}',
         'sale.freshHint': '把它发给客户；插件只存哈希，丢了只能重新建一把。',
         'sale.keyHidden': 'sk-（创建时显示一次）',
@@ -451,6 +468,7 @@ window.__ModuleLoader__.load({
         'lan.aria': 'LAN access',
         'notice.copied': 'Copied',
         'sale.topupNote': 'Top-up note, e.g. WeChat transfer 30 yuan (recorded with the next top-up)',
+        'sale.create': 'Create key',
         'sale.noKeys': 'No customer keys yet. Create one and hand it over — it is metered per call.',
         'sale.balanceInline': ' · {n} left',
         'sale.unmeteredInline': ' · unmetered',
@@ -550,6 +568,22 @@ window.__ModuleLoader__.load({
         'sale.backedUp': 'Backed up {keys} keys and {ledger} ledger rows ({kb} KB)',
         'sale.reportToday': '{calls} calls today · {tokens} tokens · {credits} credits',
         'sale.reportTotal': ' · {calls} all time / {credits} credits',
+        'sale.readyTitle': 'Setup {done}/{total}',
+        'sale.readyAll': 'Setup complete ({total} checks)',
+        'sale.ready.runtime': 'llama-server installed',
+        'sale.ready.model': 'a model is available',
+        'sale.ready.running': 'a model is running',
+        'sale.ready.selling': 'selling is on',
+        'sale.ready.publicUrl': 'public URL set',
+        'sale.ready.keys': 'a customer key exists',
+        'sale.ready.entry': 'a self-service door (trial or buy)',
+        'sale.ready.hint.runtime': 'No llama-server: use "Download the runtime" above, or point serverExe at one',
+        'sale.ready.hint.model': 'No model yet: grab one from Market, or add a local file under Installed',
+        'sale.ready.hint.running': 'Every model is stopped: start one so customers have something to call',
+        'sale.ready.hint.selling': 'Flip "start selling" above',
+        'sale.ready.hint.publicUrl': 'Set the address customers should dial (proxied https or a LAN IP)',
+        'sale.ready.hint.keys': 'Issue a key below, one per customer',
+        'sale.ready.hint.entry': 'Turn on the trial or buying, or strangers have no way in',
         'sale.freshKey': 'New key (shown only once): {key}',
         'sale.freshHint': 'Send it to the customer; only its hash is stored, so a lost key has to be recreated.',
         'sale.keyHidden': 'sk-… (shown once when created)',
@@ -2927,6 +2961,28 @@ const [queueText, setQueueText] = React.useState('')
             report.top.length ? ` · Top ${report.top[0].label} ${Number(report.top[0].credits).toFixed(6)}` : '',
           ].join('')
 
+      // A fresh install is a wall of inputs; the checklist says which square is
+      // still empty. It is computed on the host from the same state the tab
+      // renders, so it cannot claim something the panel contradicts.
+      const readiness = sale?.readiness
+      const readyBlock = !readiness?.steps?.length ? null : readiness.done >= readiness.total
+        ? h('div', { style: { ...css.mono, marginBottom: '12px' } },
+            t('sale.readyAll', '开店清单：全部就绪（{total} 项）', { total: readiness.total }))
+        : h('div', { style: { ...css.card, marginBottom: '12px' } },
+            h('div', { style: { ...css.mono, marginBottom: '6px' } },
+              t('sale.readyTitle', '开店清单 {done}/{total}', { done: readiness.done, total: readiness.total })),
+            ...readiness.steps.map((step) => h('div', {
+              key: step.key,
+              style: {
+                fontSize: '12px',
+                lineHeight: '1.7',
+                color: step.done
+                  ? 'var(--dsw-alias-label-secondary, #6b7280)'
+                  : 'var(--dsw-alias-label-warning, #d97706)',
+              },
+            }, (step.done ? '✓ ' : '✗ ') + t('sale.ready.' + step.key, step.key)
+              + (step.done ? '' : ' · ' + t('sale.ready.hint.' + step.key, '')))),
+          )
       const freshLine = !fresh ? null : h('div', { style: { ...css.mono, marginTop: '8px', wordBreak: 'break-all' } },
         t('sale.freshKey', '新密钥（只显示这一次）：{key}', { key: fresh }),
         h('br'),
@@ -3086,6 +3142,7 @@ const [queueText, setQueueText] = React.useState('')
             : t('sale.notListening', '没有监听')),
         ),
         notice ? h('div', { style: { color: 'var(--dsw-alias-label-error, #dc2626)', marginBottom: '10px' } }, String(notice)) : null,
+        readyBlock,
         report ? h('div', { style: { ...css.mono, marginBottom: '12px' } }, reportText) : null,
         report?.top?.length
           ? h('div', { style: { ...css.mono, marginBottom: '12px' } },
@@ -3398,7 +3455,7 @@ const [queueText, setQueueText] = React.useState('')
             onChange: (event) => setAllow(event.target.value),
             style: { ...css.tierInput, width: '200px' },
           }),
-          h('button', { style: css.btn(false), disabled: busy, onClick: create }, '新建密钥'),
+          h('button', { style: css.btn(false), disabled: busy, onClick: create }, t('sale.create', '新建密钥')),
         ),
         freshLine,
         fresh

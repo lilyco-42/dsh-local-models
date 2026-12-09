@@ -115,6 +115,38 @@ export const saleDailyReached = (entry, day) => {
 
 // One box, one queue: per-key concurrency cannot stop five keys from the same
 // customer arriving at once, so the shop needs a ceiling of its own.
+
+/**
+ * What a seller still has to do before strangers can pay and call.
+ *
+ * The panel used to present every knob at once, so a fresh install looked like a
+ * wall of inputs with no obvious next step: the runtime was missing, no model
+ * was added, the sale port was off. This list is computed from the same state the
+ * panel renders, so it cannot drift from reality.
+ *
+ * Each step carries the sentence to show when it is not done — the useful half of
+ * a checklist is the instruction attached to the unticked box.
+ */
+export const saleReadiness = (view = {}) => {
+  const keys = Array.isArray(view.keys) ? view.keys : []
+  const catalog = Array.isArray(view.catalog) ? view.catalog : []
+  const trial = view.trial ?? {}
+  const buy = view.buy ?? {}
+  const url = String(view.publicUrl ?? '')
+  const steps = [
+    { key: 'runtime', done: Boolean(view.serverExeFound) },
+    { key: 'model', done: catalog.length > 0 },
+    { key: 'running', done: catalog.some((one) => Boolean(one.ready)) },
+    { key: 'selling', done: Boolean(view.enabled) },
+    { key: 'publicUrl', done: /^https?:\/\//i.test(url) },
+    { key: 'keys', done: keys.length > 0 },
+    // A shop that offers neither a trial nor a way to buy has a closed door with
+    // a price tag on it: the customer can call once and then has nowhere to go.
+    { key: 'entry', done: Boolean(trial.enabled || buy.enabled) },
+  ]
+  return { steps, done: steps.filter((one) => one.done).length, total: steps.length }
+}
+
 export const saleQueueFull = (inflight, limit) => {
   const cap = Number(limit ?? 0)
   if (!Number.isFinite(cap) || cap <= 0) return false
@@ -4258,7 +4290,7 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
   }
   const saleState = () => {
     const state = load()
-    return {
+    const view = {
       enabled: Boolean(saleServer),
       port: saleServer?.address()?.port ?? cfg.salePort,
       urls: saleAddresses(),
@@ -4305,6 +4337,11 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
         })),
       },
     }
+    // Whether the binary is there decides the very first checklist step, and the
+    // sale tab is the tab a new seller opens first.
+    view.serverExeFound = Boolean(resolveServerExe(cfg, storeDir))
+    view.readiness = saleReadiness(view)
+    return view
   }
 
   // ---- relay / provider onboarding ------------------------------------
