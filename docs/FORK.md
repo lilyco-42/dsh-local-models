@@ -209,3 +209,11 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - `saleKeyCredit` 支持负数（扣回/退款），`salePricing` 是全局价，密钥上的 `inputPerM`/`outputPerM` 覆盖它。
 - 面板上的「+100」是充值快捷按钮：调同一套 `saleKeyCredit`，没有单独的充值接口。
 - 一个前端坑：改价的两个输入框一开始各自 `setPricing({...pricing, x})`，两次快速输入都基于同一份旧 state，后一次把前一次覆盖成空，按钮就一直是 disabled。改成函数式更新 `setPricing((current) => ({...current, x}))` 才对——jsdom 里连改两个框能立刻抓到。
+### 流水：一行一次调用
+
+- `sale-ledger.jsonl` 落在 `<storeDir>/`，`appendFileSync` 一行一条，不重写整个文件；`mode: 0o600` 只在第一次创建时生效。
+- 字段：`{at, keyId, label, prefix, model, promptTokens, completionTokens, credits, balance, stream}`。`balance` 为 `null` 表示不计量密钥。
+- 记账必须在返回响应之前写盘：**计费不能节流**。早期版本 1 秒内只存一次 state，第二次调用既不扣钱也不计数——客户白调一次，账面上完全查不到。改成每次 `save(state)`，本地 GPU 的 QPS 下这点写盘成本可以忽略。
+- 读到半行（进程被杀）时跳过该行而不是抛错：账单里少一行比整个接口 500 好。
+- 面板「最近调用」是 `saleLedger` op 的 `limit: 20`，5 秒轮询刷新，按 `keyId` 过滤可以看单个客户的账。
+- 实测（真 1.7B，plugin 自己起的 llama-server）：两次调用 `credits=0.001055/0.001037`，`balance` 4.998945→4.997908，`requests` 2、`promptTokens` 54、`completionTokens` 335，与流水逐条对得上；余额扣到负后 402。
