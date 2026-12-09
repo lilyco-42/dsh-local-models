@@ -684,6 +684,44 @@ export function apply(ctx, config = {}) {
   /** Progress of the last runtime install; one at a time. */
   let runtimeJob = null
 
+  /** Progress of the last one-click trial; one at a time. */
+  let quickstartJob = null
+
+  /**
+   * Why a model could not be written into the host's provider list, per model.
+   *
+   * `start` hands this back to whoever called it, but the panel redraws long
+   * after that reply is gone, so the reason also has to live somewhere
+   * `status` can read. Otherwise the only sign of failure is a model that
+   * never shows up in the picker.
+   */
+  const providerIssues = new Map()
+
+  const noteProvider = (model, result) => {
+    if (result?.ok) providerIssues.delete(model.id)
+    else providerIssues.set(model.id, String(result?.error ?? '未知原因'))
+    return result
+  }
+
+  /**
+   * Can this profile accept a provider at all?
+   *
+   * A host that renames or drops the `llm-pi-ai` row turns registration into a
+   * silent no-op. Asking this on every status poll lets the panel say that out
+   * loud instead of showing a model that will never reach the picker.
+   */
+  const providerHost = () => {
+    const editor = ctx.get('configEditor')
+    if (!editor) {
+      return { ok: false, error: '这个 profile 没有配置编辑器（configEditor 服务为空）' }
+    }
+    const target = editor.entries().find((entry) => entry.options?.id === 'llm-pi-ai')
+    if (!target) {
+      return { ok: false, error: '宿主里没有 llm-pi-ai 配置行，模型只能通过它的 /v1 地址直接调用' }
+    }
+    return { ok: true }
+  }
+
   /** Depth-first search for llama-server inside an extracted release tree. */
   const findRuntimeBin = async (root, depth = 3) => {
     const exe = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server'
@@ -907,7 +945,6 @@ export function apply(ctx, config = {}) {
               }
             }
             await rename(part, target)
-            job.state = 'done'
             job.received = entry.bytes || job.received
             // Registering reuses `add`, so a downloaded model gets the same
             // port allocation, launch derivation and provider row as a
@@ -915,6 +952,12 @@ export function apply(ctx, config = {}) {
             const added = await dispatch({ op: 'add', path: target })
             job.registered = Boolean(added?.ok)
             if (!added?.ok) job.error = added?.error ?? '登记失败'
+            job.modelId = added?.id ?? null
+            // `done` means the file is on disk *and* registered. Setting it
+            // before the add let a caller that watches this job add the same
+            // file again, which produced a second record and two provider rows
+            // for one model.
+            job.state = 'done'
             return
           } catch (error) {
             if (job.controller.signal.aborted) {
@@ -941,6 +984,115 @@ export function apply(ctx, config = {}) {
     const entry = CATALOG.find((item) => item.alias === alias)
     if (!entry) return { ok: false, error: `未知模型：${alias}` }
     return downloadEntry(entry)
+  }
+
+  /**
+   * One-click trial: make this machine able to answer, with no prior setup.
+   *
+   * Every step is the same code path the individual buttons use — fetch the
+   * runtime, download the smallest catalog model, register it, start it — so a
+   * machine that survives this trial will survive those buttons too. The work
+   * runs in the background and the panel follows it through `status`: a 400 MB
+   * download must not hold an HTTP request open, and the request that started
+   * it returns as soon as the job exists.
+   */
+  const quickstart = (args = {}) => {
+    if (quickstartJob?.state === 'running') {
+      return { ok: true, already: true, alias: quickstartJob.alias }
+    }
+    const alias = String(args.alias || 'qwen3-0.6b')
+    const entry = CATALOG.find((item) => item.alias === alias)
+    if (!entry) return { ok: false, error: `未知模型：${alias}` }
+
+    const job = {
+      state: 'running',
+      stage: '准备',
+      alias,
+      received: 0,
+      total: entry.bytes,
+      error: '',
+      modelId: null,
+      port: null,
+    }
+    quickstartJob = job
+    const step = (stage) => {
+      job.stage = stage
+    }
+
+    void (async () => {
+      try {
+        step('检查运行时')
+        if (!resolveServerExe(cfg, storeDir)) {
+          step('下载 llama.cpp 运行时')
+          await installRuntime({})
+          if (!resolveServerExe(cfg, storeDir)) {
+            throw new Error(runtimeJob?.error || '装完运行时仍然找不到 llama-server')
+          }
+        }
+
+        const target = join(storeDir, basename(entry.file))
+        let model = load().models.find((m) => m.path === target)
+
+        let size = 0
+        try {
+          size = (await stat(target)).size
+        } catch {
+          size = 0
+        }
+
+        if (!model && !size) {
+          step(`下载 ${entry.file}`)
+          const started = downloadModel(alias)
+          if (!started?.ok) throw new Error(started?.error ?? '下载失败')
+          // Follow the download through the same map the market tab reads.
+          // Resolving on a state change instead of a fixed timeout keeps a
+          // slow mirror from being read as a failure.
+          for (;;) {
+            const live = downloads.get(alias)
+            if (live) {
+              job.received = live.received ?? 0
+              job.total = live.total || job.total
+              if (live.state === 'running') {
+                await new Promise((resolve) => setTimeout(resolve, 1000))
+                continue
+              }
+              if (live.state === 'error') throw new Error(live.error || '下载失败')
+              if (live.state === 'cancelled') throw new Error('下载已取消')
+            }
+            break
+          }
+        }
+
+        // The download registers what it fetched on its own, so look again
+        // before adding: a second `add` for the same path only produces a
+        // "already in the list" error.
+        if (!model) model = load().models.find((m) => m.path === target)
+
+        if (!model) {
+          step('登记模型')
+          const added = await dispatch({ op: 'add', path: target })
+          if (!added?.ok) throw new Error(added?.error ?? '登记失败')
+          model = load().models.find((m) => m.id === added.id)
+          if (!model) throw new Error('登记后找不到这个模型')
+        }
+
+        job.modelId = model.id
+        step('启动模型')
+        const started = await start(load(), model.id)
+        if (!started.ok) throw new Error(started.error)
+        job.port = started.port
+        job.state = 'done'
+        job.stage = started.registered
+          ? '完成：模型已启动并接入模型选择器'
+          : `模型已启动，但自动接入失败：${started.registerError}`
+      } catch (error) {
+        job.state = 'error'
+        job.stage = '失败'
+        job.error = String(error?.message ?? error)
+      }
+    })()
+
+    return { ok: true, alias, started: true }
   }
 
   /** Search Hugging Face for GGUF repositories (mirror-first). */
@@ -1425,10 +1577,10 @@ export function apply(ctx, config = {}) {
 
     // Refresh the route: the model was registered at add time with an estimate,
     // and the real launch parameters are now known.
-    const registration = await registerProvider(model, port, launch).catch((error) => ({
+    const registration = noteProvider(model, await registerProvider(model, port, launch).catch((error) => ({
       ok: false,
       error: String(error?.message ?? error),
-    }))
+    })))
 
     return {
       ok: true,
@@ -2311,7 +2463,7 @@ export function apply(ctx, config = {}) {
         if (launch) {
           model.launch = launch
           save(state)
-          await registerProvider(model, port, launch).catch(() => ({ ok: false }))
+          await noteProvider(model, await registerProvider(model, port, launch).catch(() => ({ ok: false })))
         }
         return { ok: true, id, port, canStart: Boolean(launch) }
       }
@@ -2357,7 +2509,7 @@ export function apply(ctx, config = {}) {
         if (running.has(model.id)) {
           return { ok: true, needsRestart: true, enabled: want }
         }
-        await registerProvider(model, model.port, launch).catch(() => ({ ok: false }))
+        await noteProvider(model, await registerProvider(model, model.port, launch).catch(() => ({ ok: false })))
         return { ok: true, needsRestart: false, enabled: want }
       }
 
@@ -2487,7 +2639,7 @@ export function apply(ctx, config = {}) {
         if (running.has(model.id)) {
           return { ok: true, needsRestart: true, contextSize: size, warning: check.warning }
         }
-        await registerProvider(model, model.port, model.launch).catch(() => ({ ok: false }))
+        await noteProvider(model, await registerProvider(model, model.port, model.launch).catch(() => ({ ok: false })))
         return { ok: true, needsRestart: false, contextSize: size, warning: check.warning }
       }
 
@@ -2628,6 +2780,24 @@ export function apply(ctx, config = {}) {
               }
             : null,
           llamaBuild: String(cfg.llamaBuild || RUNTIME_BUILD),
+          // Whether this profile can take a provider at all, and why not. A
+          // host that renames `llm-pi-ai` would otherwise fail silently.
+          provider: providerHost(),
+          // Per-model registration failures, so the card can explain itself.
+          providerIssues: Object.fromEntries(providerIssues),
+          // Progress of the one-click trial, if one has ever run.
+          quickstart: quickstartJob
+            ? {
+                state: quickstartJob.state,
+                stage: quickstartJob.stage,
+                alias: quickstartJob.alias,
+                received: quickstartJob.received,
+                total: quickstartJob.total,
+                error: quickstartJob.error,
+                modelId: quickstartJob.modelId,
+                port: quickstartJob.port,
+              }
+            : null,
           hardware,
           // Why the last launch-parameter derivation failed, per model. Without
           // it the panel could only say "cannot start" and never why.
@@ -2642,6 +2812,10 @@ export function apply(ctx, config = {}) {
           ),
         }
       }
+
+      // ---- one-click trial (runtime + smallest model + start) ----
+      case 'quickstart':
+        return quickstart(args)
 
       case 'start': {
         if (typeof args.id !== 'string') return { ok: false, error: 'id required' }
@@ -2695,7 +2869,7 @@ export function apply(ctx, config = {}) {
         const launch = stale ? (await launchParams(model, true)) : model.launch
         if (!launch) continue
         if (stale) { model.launch = launch; changed = true }
-        await registerProvider(model, model.port, launch).catch(() => ({ ok: false }))
+        await noteProvider(model, await registerProvider(model, model.port, launch).catch(() => ({ ok: false })))
       }
       if (changed) save(state)
 

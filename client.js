@@ -764,6 +764,33 @@ window.__ModuleLoader__.load({
           )
         : null
 
+      // A profile whose host has no `llm-pi-ai` row cannot show these models in
+      // the picker at all. Saying so is better than a card that looks healthy
+      // and a menu that never lists it.
+      const providerWarning = status?.provider?.ok === false
+        ? h('div', { style: { ...css.mono, marginBottom: '10px' } },
+            `这个 profile 无法自动接入模型选择器：${status.provider.error}。模型仍可通过卡片上的 /v1 地址直接调用。`)
+        : null
+
+      // The one-click trial reports through `status`, like the runtime install:
+      // the button returns immediately and this line carries the progress.
+      const trialJob = status?.quickstart ?? null
+      const trialRunning = trialJob?.state === 'running'
+      const trialNote = trialJob
+        ? trialRunning
+          ? `${trialJob.stage}${trialJob.total ? ` ${mb(trialJob.received)} / ${mb(trialJob.total)}` : ''}`
+          : trialJob.state === 'error'
+            ? `失败：${trialJob.error}`
+            : trialJob.stage
+        : ''
+      const runQuickstart = () => {
+        setNotice(null)
+        void call({ op: 'quickstart' }).then((result) => {
+          if (!result?.ok) setNotice({ kind: 'error', text: result?.error ?? '启动失败' })
+          refresh()
+        })
+      }
+
       const browser = picking
         ? h(FileBrowser, { onPick: pick, onClose: () => setPicking(false) })
         : null
@@ -786,9 +813,32 @@ window.__ModuleLoader__.load({
       if (state.models.length === 0) {
         return h('div', null,
           serverWarning,
+          providerWarning,
           h('div', { style: css.empty },
             h('div', { style: { marginBottom: '16px' } }, '还没有添加本地模型'),
             browser || pending ? null : addButton,
+            // The whole point of a trial: one button, no decisions. It installs
+            // the runtime when it is missing, then downloads and starts the
+            // smallest catalog model, so a fresh install can answer in minutes.
+            browser || pending ? null : h('div', { style: { marginTop: '10px' } },
+              h('button', {
+                style: css.btn(true),
+                disabled: trialRunning,
+                onClick: runQuickstart,
+              }, trialRunning ? '正在准备…' : '一键试用（自动装运行时 + 下载 Qwen3-0.6B + 启动）'),
+              trialNote
+                ? h('div', {
+                    style: {
+                      ...css.mono,
+                      marginTop: '8px',
+                      color: trialJob?.state === 'error'
+                        ? 'var(--dsw-alias-label-error, #dc2626)'
+                        : 'var(--dsw-alias-label-caption)',
+                      wordBreak: 'break-all',
+                    },
+                  }, trialNote)
+                : null,
+            ),
           ),
           browser,
           preflight,
@@ -800,6 +850,7 @@ window.__ModuleLoader__.load({
 
       return h('div', null,
         serverWarning,
+        providerWarning,
         ...state.models.map((m) => {
           const live = (running.find((r) => r.id === m.id)) ?? null
           const busyThis = busyId === m.id
@@ -830,6 +881,17 @@ window.__ModuleLoader__.load({
                         color: 'var(--dsw-alias-label-error, #dc2626)',
                       },
                     }, `无法自动生成启动参数：${status.launchFailures[m.id]}`)
+                  : null,
+                // Registration can fail on its own — a host without the
+                // `llm-pi-ai` row, or a config write the editor rejected.
+                !live && status?.providerIssues?.[m.id]
+                  ? h('div', {
+                      style: {
+                        ...css.mono,
+                        marginTop: '4px',
+                        color: 'var(--dsw-alias-label-error, #dc2626)',
+                      },
+                    }, `无法接入模型选择器：${status.providerIssues[m.id]}`)
                   : null,
               ),
               h('div', { style: { display: 'flex', gap: '8px', flex: 'none' } },
