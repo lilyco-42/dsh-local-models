@@ -1654,6 +1654,7 @@ window.__ModuleLoader__.load({
       const [fresh, setFresh] = React.useState(null)
       const [pricing, setPricing] = React.useState({ input: '', output: '' })
       const [ledger, setLedger] = React.useState([])
+      const [report, setReport] = React.useState(null)
 
       const refresh = React.useCallback(() => {
         void call({ op: 'sale' }).then((r) => {
@@ -1661,6 +1662,9 @@ window.__ModuleLoader__.load({
         })
         void call({ op: 'saleLedger', limit: 20 }).then((r) => {
           if (r.ok) setLedger(r.entries ?? [])
+        })
+        void call({ op: 'saleReport' }).then((r) => {
+          if (r.ok) setReport(r.report)
         })
       }, [])
 
@@ -1729,6 +1733,13 @@ window.__ModuleLoader__.load({
       const keys = sale?.keys ?? []
       const tokenText = (entry) => `${entry.requests} 次 · ${entry.promptTokens + entry.completionTokens} tokens`
       const money = (value) => (value == null ? '不限' : Number(value).toFixed(6))
+      const reportText = !report
+        ? ''
+        : [
+            `今日 ${report.today.calls} 次调用 · ${report.today.tokens} tokens · ${Number(report.today.credits).toFixed(6)} 积分`,
+            ` · 累计 ${report.total.calls} 次 / ${Number(report.total.credits).toFixed(6)} 积分`,
+            report.top.length ? ` · Top ${report.top[0].label} ${Number(report.top[0].credits).toFixed(6)}` : '',
+          ].join('')
 
       const freshLine = !fresh ? null : h('div', { style: { ...css.mono, marginTop: '8px', wordBreak: 'break-all' } },
         `新密钥（只显示这一次）：${fresh}`,
@@ -1764,6 +1775,7 @@ window.__ModuleLoader__.load({
           h('span', { style: css.mono }, sale?.enabled ? `正在监听 :${sale.port}` : '没有监听'),
         ),
         notice ? h('div', { style: { color: 'var(--dsw-alias-label-error, #dc2626)', marginBottom: '10px' } }, String(notice)) : null,
+        report ? h('div', { style: { ...css.mono, marginBottom: '12px' } }, reportText) : null,
         sale?.enabled
           ? h('div', { style: { ...css.mono, marginBottom: '14px' } },
               '给客户的地址：',

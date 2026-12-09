@@ -293,6 +293,7 @@ curl http://<你的地址>:8890/v1/chat/completions \
 | 对账 | 非流式响应带 `x-sale-credits`（本次扣费）与 `x-sale-balance`（剩余）；流式没法在头里报价，只在结束时结算 |
 | 流水 | 每次 2xx 调用追加一行 JSON 到 `<模型目录>/sale-ledger.jsonl`（0600），面板底部「最近调用」就是它 |
 | 自助查询 | 客户自己 `GET /v1/me` 看余额、限速、累计 tokens；**余额为负或已被限速时照样能查** |
+| 日报 | 面板顶部一行「今日 N 次 · M tokens · X 积分 · 累计 … · Top 客户」，全部从流水现算 |
 | CORS | 允许任意来源与 `OPTIONS` 预检，浏览器里直接调也行 |
 | 重启 | `saleEnabled` 与密钥表都存在模型库里，客户端重启后代理自动回来 |
 

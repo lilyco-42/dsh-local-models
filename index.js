@@ -3204,6 +3204,62 @@ export function apply(ctx, config = {}) {
         return { ok: true, entries: parsed.slice(-limit).reverse(), total: parsed.length }
       }
 
+      // Seller's daily report: the panel's overview, answered from the ledger.
+      case 'saleReport': {
+        const file = saleLedgerPath()
+        const empty = { today: { calls: 0, credits: 0, tokens: 0 }, days: [], top: [], total: { calls: 0, credits: 0 } }
+        if (!existsSync(file)) return { ok: true, report: empty }
+        const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean)
+        const byDay = new Map()
+        const byKey = new Map()
+        const total = { calls: 0, credits: 0 }
+        const pad = (n) => String(n).padStart(2, '0')
+        const dayOf = (iso) => {
+          const at = new Date(iso)
+          if (Number.isNaN(at.getTime())) return 'unknown'
+          return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`
+        }
+        for (const line of lines) {
+          let item
+          try {
+            item = JSON.parse(line)
+          } catch {
+            continue
+          }
+          const credits = Number(item.credits ?? 0)
+          const tokens = Number(item.promptTokens ?? 0) + Number(item.completionTokens ?? 0)
+          const day = dayOf(item.at)
+          const bucket = byDay.get(day) ?? { date: day, calls: 0, credits: 0, tokens: 0 }
+          bucket.calls += 1
+          bucket.credits = Number((bucket.credits + credits).toFixed(6))
+          bucket.tokens += tokens
+          byDay.set(day, bucket)
+          const key = byKey.get(item.keyId ?? '?') ?? {
+            keyId: item.keyId ?? '?',
+            label: item.label || item.prefix || '未命名',
+            prefix: item.prefix ?? '',
+            calls: 0,
+            credits: 0,
+          }
+          key.calls += 1
+          key.credits = Number((key.credits + credits).toFixed(6))
+          byKey.set(key.keyId, key)
+          total.calls += 1
+          total.credits = Number((total.credits + credits).toFixed(6))
+        }
+        const todayKey = dayOf(new Date().toISOString())
+        const todayBucket = byDay.get(todayKey) ?? { calls: 0, credits: 0, tokens: 0 }
+        return {
+          ok: true,
+          report: {
+            today: { calls: todayBucket.calls, credits: todayBucket.credits, tokens: todayBucket.tokens },
+            days: [...byDay.values()].sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 14),
+            top: [...byKey.values()].sort((a, b) => b.credits - a.credits).slice(0, 5),
+            total,
+          },
+        }
+      }
+
       // Global price for keys that carry no override.
       case 'salePricing': {
         const state = load()
