@@ -333,7 +333,19 @@ curl http://<你的地址>:8890/v1/chat/completions \
 | CORS | 允许任意来源与 `OPTIONS` 预检，浏览器里直接调也行 |
 | 重启 | `saleEnabled` 与密钥表都存在模型库里，客户端重启后代理自动回来 |
 
-地址列表取本机所有非回环 IPv4，包括 EasyTier/Tailscale 这类虚拟网卡，所以接进虚拟局域网后，直接把 `http://10.x.x.x:8890/v1` 发给对方即可。要暴露到公网，在前面加一层反代（例如 nginx/pingap 的 `location /seller/`）并透传 `Authorization`。
+地址列表取本机所有非回环 IPv4，包括 EasyTier/Tailscale 这类虚拟网卡，所以接进虚拟局域网后，直接把 `http://10.x.x.x:8890/v1` 发给对方即可。要暴露到公网，在前面加一层反代并透传 `Authorization`——pingap/nginx 的完整配置与三处易踩的坑（`weight` 要高于兜底 location、`rewrite` 去掉前缀、请求体 ≥ 32 MB）写在 [docs/PUBLIC-SALE.md](docs/PUBLIC-SALE.md)。
+
+### 不开窗口也能开店：headless 售卖节点
+
+面板里的售卖只在桌面应用活着时有效。要让它像服务一样常驻（关机重启自动回来、不依赖 GUI），用仓库自带的：
+
+```bash
+node tools/serve-sale.mjs --store ~/.dsh-sale/local-models --port 8890 \
+  --server-exe /opt/llama.cpp/build/bin/llama-server \
+  --public-url https://api.example.com/v1 --enable --start <模型 id>
+```
+
+它用同一份插件代码，但只装载 HTTP 那一半：没有 slots、没有面板。`--store` 请指向**独立目录**（桌面应用那份的端口会打架），`deploy/dsh-local-model-sale.service` 可直接放进 `~/.config/systemd/user/`。
 
 ### 计费：积分、余额、限速
 
