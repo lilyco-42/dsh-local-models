@@ -81,9 +81,18 @@ test('every t(key) used in client.js exists in both dictionaries', () => {
   let hit
   while ((hit = pattern.exec(code)) !== null) used.add(hit[1])
   assert.ok(used.size > 20, 'expected t() to be used widely, saw ' + used.size)
+  const zh = dictionaries['local-models'].zh
+  const en = dictionaries['local-models'].en
   for (const key of used) {
-    assert.ok(key in dictionaries['local-models'].zh, 'zh is missing ' + key)
-    assert.ok(key in dictionaries['local-models'].en, 'en is missing ' + key)
+    // `t('catalog.tag.' + tag)` builds its key at runtime: the prefix cannot be
+    // looked up itself, so the promise is that the family is not empty.
+    if (key.endsWith('.')) {
+      assert.ok(Object.keys(zh).some((one) => one.startsWith(key)), 'zh has no ' + key + '* key')
+      assert.ok(Object.keys(en).some((one) => one.startsWith(key)), 'en has no ' + key + '* key')
+      continue
+    }
+    assert.ok(key in zh, 'zh is missing ' + key)
+    assert.ok(key in en, 'en is missing ' + key)
   }
 })
 

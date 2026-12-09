@@ -77,6 +77,39 @@ window.__ModuleLoader__.load({
         'diag.copy': '复制',
         'diag.download': '下载 .md',
         'diag.close': '关闭',
+        'market.cancel': '取消',
+        'market.registered': '已在列表',
+        'market.downloaded': '已下载 · 未登记',
+        'market.submitting': '提交中…',
+        'market.download': '下载',
+        'market.attempts': '镜像尝试：{list}',
+        'market.retry': '换个镜像重试',
+        'market.cancelled': '已取消（再次下载会从断点续传）',
+        'market.sizeUnknown': '体积未知',
+        'market.loading': '正在读取模型目录…',
+        'market.dest': '下载到 {dir}',
+        'market.order': '镜像顺序：{hosts}',
+        'market.searchPlaceholder': '搜索 Hugging Face 上的 GGUF 仓库，例如 qwen3 coder 14b',
+        'market.sortDownloads': '下载最多',
+        'market.sortLikes': '点赞最多',
+        'market.sortUpdated': '最近更新',
+        'market.searching': '搜索中…',
+        'market.search': '搜索',
+        'market.searchHint': '可以展开仓库看全部 .gguf 文件，挑一个量化版本单独下载。',
+        'market.noResults': '没有匹配的 GGUF 仓库。',
+        'market.readingFiles': '正在读取文件…',
+        'market.noGguf': '这个仓库里没有 .gguf 文件',
+        'market.builtin': '内置目录（离线可选）',
+        'catalog.tag.fast': '最快，用于验证链路',
+        'catalog.tag.general': '通用小模型',
+        'catalog.tag.starter': '推荐起步',
+        'catalog.tag.mem8': '8 GB 内存可跑',
+        'catalog.tag.mem16': '需 16 GB 内存',
+        'catalog.tag.mem32': '需 32 GB 内存',
+        'catalog.tag.moe': 'MoE，激活 3B',
+        'catalog.tag.code': '写代码',
+        'catalog.tag.reasoning': '带推理',
+        'catalog.tag.multimodal': '多模态',
       },
       en: {
         'panel.label': 'Local models',
@@ -124,6 +157,39 @@ window.__ModuleLoader__.load({
         'diag.copy': 'Copy',
         'diag.download': 'Download .md',
         'diag.close': 'Close',
+        'market.cancel': 'Cancel',
+        'market.registered': 'Already listed',
+        'market.downloaded': 'Downloaded · not listed',
+        'market.submitting': 'Starting…',
+        'market.download': 'Download',
+        'market.attempts': 'Mirrors tried: {list}',
+        'market.retry': 'Try another mirror',
+        'market.cancelled': 'Cancelled (downloading again resumes from the breakpoint)',
+        'market.sizeUnknown': 'size unknown',
+        'market.loading': 'Reading the model catalog…',
+        'market.dest': 'Downloads to {dir}',
+        'market.order': 'Mirror order: {hosts}',
+        'market.searchPlaceholder': 'Search GGUF repos on Hugging Face, e.g. qwen3 coder 14b',
+        'market.sortDownloads': 'Most downloaded',
+        'market.sortLikes': 'Most liked',
+        'market.sortUpdated': 'Recently updated',
+        'market.searching': 'Searching…',
+        'market.search': 'Search',
+        'market.searchHint': 'Expand a repo to see every .gguf file, then download one quantisation on its own.',
+        'market.noResults': 'No matching GGUF repos.',
+        'market.readingFiles': 'Reading files…',
+        'market.noGguf': 'This repo has no .gguf files',
+        'market.builtin': 'Built-in catalog (works offline)',
+        'catalog.tag.fast': 'Fastest — good for checking the setup',
+        'catalog.tag.general': 'Small all-rounder',
+        'catalog.tag.starter': 'Recommended starting point',
+        'catalog.tag.mem8': 'Runs in 8 GB of RAM',
+        'catalog.tag.mem16': 'Needs 16 GB of RAM',
+        'catalog.tag.mem32': 'Needs 32 GB of RAM',
+        'catalog.tag.moe': 'MoE, 3B active',
+        'catalog.tag.code': 'Writes code',
+        'catalog.tag.reasoning': 'Reasons before answering',
+        'catalog.tag.multimodal': 'Multimodal',
       },
     }
 
@@ -136,6 +202,18 @@ window.__ModuleLoader__.load({
 
     /** Identity until apply() binds the host locale service. */
     let t = (key, fallback, params) => fill(fallback === undefined ? key : fallback, params)
+
+    /**
+     * One catalog line: the size is drawn separately, and the trailing sentence
+     * comes from the Host's `tag` so it can be translated. Older Hosts send only
+     * `note`, which is still shown as-is.
+     */
+    const catalogNote = (entry) => {
+      const raw = String(entry?.note ?? '').replace(/^\s*[\d.]+\s*(GB|MB)\s*·?\s*/i, '').trim()
+      const tag = String(entry?.tag ?? '')
+      if (!tag) return raw
+      return t('catalog.tag.' + tag, raw)
+    }
 
     /** Localised start-failure hint; '' when the reason code is unknown. */
     const startHint = (reason) => {
@@ -1450,17 +1528,17 @@ window.__ModuleLoader__.load({
 
       let action
       if (state === 'running') {
-        action = h('button', { style: css.btn(false), onClick: () => onCancel(entry.alias) }, '取消')
+        action = h('button', { style: css.btn(false), onClick: () => onCancel(entry.alias) }, t('market.cancel', '取消'))
       } else if (entry.registered) {
-        action = h('span', { style: css.badge('muted') }, '已在列表')
+        action = h('span', { style: css.badge('muted') }, t('market.registered', '已在列表'))
       } else if (entry.downloaded) {
-        action = h('span', { style: css.badge('muted') }, '已下载 · 未登记')
+        action = h('span', { style: css.badge('muted') }, t('market.downloaded', '已下载 · 未登记'))
       } else {
         action = h('button', {
           style: css.btn(true),
           disabled: busy,
           onClick: () => onDownload(entry.alias),
-        }, busy ? '提交中…' : '下载')
+        }, busy ? t('market.submitting', '提交中…') : t('market.download', '下载'))
       }
 
       return h('div', { style: css.card },
@@ -1472,7 +1550,9 @@ window.__ModuleLoader__.load({
               (sizeText(entry.bytes) ?? '—')
               // The catalog note often repeats the size ("2.3 GB · 推荐起步");
               // the byte count above is authoritative, so strip the duplicate.
-              + (entry.note.replace(/^\s*[\d.]+\s*(GB|MB)\s*·?\s*/i, '').trim() || '')),
+              // The Host also tags the sentence, because the note itself is Chinese
+              // prose and an English panel cannot translate free text.
+              + (catalogNote(entry) ? ' · ' + catalogNote(entry) : '')),
           ),
           action,
         ),
@@ -1490,18 +1570,19 @@ window.__ModuleLoader__.load({
           ? h('div', { style: { ...css.mono, marginTop: '8px', color: 'var(--dsw-alias-label-error, #dc2626)' } },
               progress.error,
               progress.attempts?.length
-                ? h('div', { style: { marginTop: '4px', opacity: 0.8 } }, '镜像尝试：' + attemptText(progress.attempts))
+                ? h('div', { style: { marginTop: '4px', opacity: 0.8 } },
+                    t('market.attempts', '镜像尝试：{list}', { list: attemptText(progress.attempts) }))
                 : null,
               (progress.mirrors?.length ?? 0) > 1
                 ? h('button', {
                     style: { ...css.btn(false), marginTop: '6px' },
                     onClick: () => onRetry(entry.alias, progress.attempts?.length ?? 0),
-                  }, '换个镜像重试')
+                  }, t('market.retry', '换个镜像重试'))
                 : null,
             )
           : null,
         state === 'cancelled'
-          ? h('div', { style: { ...css.mono, marginTop: '8px' } }, '已取消（再次下载会从断点续传）')
+          ? h('div', { style: { ...css.mono, marginTop: '8px' } }, t('market.cancelled', '已取消（再次下载会从断点续传）'))
           : null,
       )
     }
@@ -1664,15 +1745,15 @@ window.__ModuleLoader__.load({
           h('div', { style: css.row },
             h('div', { style: { minWidth: 0 } },
               h('div', { style: css.mono }, file.file),
-              h('div', { style: css.mono }, sizeText(file.bytes) ?? '体积未知'),
+              h('div', { style: css.mono }, sizeText(file.bytes) ?? t('market.sizeUnknown', '体积未知')),
             ),
             isRunning
-              ? h('button', { style: css.btn(false), onClick: () => cancel(alias) }, '取消')
+              ? h('button', { style: css.btn(false), onClick: () => cancel(alias) }, t('market.cancel', '取消'))
               : h('button', {
                   style: css.btn(true),
                   disabled: busy === alias,
                   onClick: () => downloadFile(repo, file.file, file.bytes),
-                }, busy === alias ? '提交中…' : '下载'),
+                }, busy === alias ? t('market.submitting', '提交中…') : t('market.download', '下载')),
           ),
           isRunning
             ? h('div', null,
@@ -1687,13 +1768,14 @@ window.__ModuleLoader__.load({
             ? h('div', { style: { ...css.mono, marginTop: '6px', color: 'var(--dsw-alias-label-error, #dc2626)' } },
                 job.error,
                 job.attempts?.length
-                  ? h('div', { style: { marginTop: '4px', opacity: 0.8 } }, '镜像尝试：' + attemptText(job.attempts))
+                  ? h('div', { style: { marginTop: '4px', opacity: 0.8 } },
+                    t('market.attempts', '镜像尝试：{list}', { list: attemptText(job.attempts) }))
                   : null,
                 (job.mirrors?.length ?? 0) > 1
                   ? h('button', {
                       style: { ...css.btn(false), marginTop: '6px' },
                       onClick: () => downloadFile(repo, file.file, file.bytes, job.attempts?.length ?? 0),
-                    }, '换个镜像重试')
+                    }, t('market.retry', '换个镜像重试'))
                   : null,
               )
             : null,
@@ -1701,21 +1783,23 @@ window.__ModuleLoader__.load({
       }
 
       if (!view) {
-        return h('div', { style: css.empty }, '正在读取模型目录…')
+        return h('div', { style: css.empty }, t('market.loading', '正在读取模型目录…'))
       }
 
       return h('div', null,
         h('div', { style: { ...css.mono, marginBottom: '12px' } },
-          '下载到 ' + view.modelsDir,
+          t('market.dest', '下载到 {dir}', { dir: view.modelsDir }),
           h('br'),
-          '镜像顺序：' + view.mirrors.map((url) => {
-            try { return new URL(url).host } catch { return url }
-          }).join(' → '),
+          t('market.order', '镜像顺序：{hosts}', {
+            hosts: view.mirrors.map((url) => {
+              try { return new URL(url).host } catch { return url }
+            }).join(' → '),
+          }),
         ),
         h('div', { style: { display: 'flex', gap: '8px', marginBottom: '8px' } },
           h('input', {
             value: query,
-            placeholder: '搜索 Hugging Face 上的 GGUF 仓库，例如 qwen3 coder 14b',
+            placeholder: t('market.searchPlaceholder', '搜索 Hugging Face 上的 GGUF 仓库，例如 qwen3 coder 14b'),
             onChange: (event) => setQuery(event.target.value),
             onKeyDown: (event) => {
               if (event.key === 'Enter') runSearch(event.currentTarget.value)
@@ -1729,15 +1813,15 @@ window.__ModuleLoader__.load({
             onChange: (event) => setSort(event.target.value),
             style: { ...css.tierInput, width: 'auto', height: '32px', fontSize: '13px' },
           },
-            h('option', { value: 'downloads' }, '下载最多'),
-            h('option', { value: 'likes' }, '点赞最多'),
-            h('option', { value: 'lastModified' }, '最近更新'),
+            h('option', { value: 'downloads' }, t('market.sortDownloads', '下载最多')),
+            h('option', { value: 'likes' }, t('market.sortLikes', '点赞最多')),
+            h('option', { value: 'lastModified' }, t('market.sortUpdated', '最近更新')),
           ),
           h('button', {
             style: css.btn(true),
             disabled: searching,
             onClick: () => runSearch(),
-          }, searching ? '搜索中…' : '搜索'),
+          }, searching ? t('market.searching', '搜索中…') : t('market.search', '搜索')),
         ),
         searchError
           ? h('div', {
@@ -1746,9 +1830,9 @@ window.__ModuleLoader__.load({
           : null,
         results === null
           ? h('div', { style: { ...css.mono, marginBottom: '20px' } },
-              '可以展开仓库看全部 .gguf 文件，挑一个量化版本单独下载。')
+              t('market.searchHint', '可以展开仓库看全部 .gguf 文件，挑一个量化版本单独下载。'))
           : results.length === 0
-            ? h('div', { style: { ...css.mono, marginBottom: '20px' } }, '没有匹配的 GGUF 仓库。')
+            ? h('div', { style: { ...css.mono, marginBottom: '20px' } }, t('market.noResults', '没有匹配的 GGUF 仓库。'))
             : h('div', { style: { marginBottom: '20px' } },
                 ...results.map((item) => {
                   const open = openRepo === item.repo
@@ -1772,17 +1856,17 @@ window.__ModuleLoader__.load({
                     ),
                     open
                       ? files?.loading
-                        ? h('div', { style: { ...css.mono, marginTop: '10px' } }, '正在读取文件…')
+                        ? h('div', { style: { ...css.mono, marginTop: '10px' } }, t('market.readingFiles', '正在读取文件…'))
                         : files?.error
                           ? h('div', { style: { ...css.mono, marginTop: '10px', color: 'var(--dsw-alias-label-error, #dc2626)' } }, files.error)
                           : list.length === 0
-                            ? h('div', { style: { ...css.mono, marginTop: '10px' } }, '这个仓库里没有 .gguf 文件')
+                            ? h('div', { style: { ...css.mono, marginTop: '10px' } }, t('market.noGguf', '这个仓库里没有 .gguf 文件'))
                             : h('div', null, ...list.map((file) => fileRow(item.repo, file, jobOf(item.repo + '/' + file.file))))
                       : null,
                   )
                 }),
               ),
-        h('div', { style: { ...css.mono, marginBottom: '8px', marginTop: '4px' } }, '内置目录（离线可选）'),
+        h('div', { style: { ...css.mono, marginBottom: '8px', marginTop: '4px' } }, t('market.builtin', '内置目录（离线可选）')),
         ...entries.map((entry) =>
           h(MarketRow, {
             key: entry.alias,
