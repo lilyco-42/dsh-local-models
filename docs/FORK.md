@@ -500,3 +500,12 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 反向清单同样重要：`.gguf`、`.log`、`sale-home-*`、`cordis.patch.yml.bak-*` 一律不许进包。模型权重几个 GB，混进去一次就再也没人愿意发版。
 - `npm pack --dry-run --json` 的形状随 npm 版本变化（数组 vs 以包名为键的对象），解析两种都要兼容，否则自查脚本会在别人的机器上假绿。
 - 实测：解开 0.2.0 的 tarball，`bash install.sh --profile <沙箱 profile> --server-exe <runtime> --skip-deps -y` 写出依赖与配置块（yaml 校验通过），再用包里的 `index.js` 跑 `apply()`：`status ok / serverExeFound true`、`add` 拿到 8204 端口且 `canStart true`、市场 23 条。
+### SSE 心跳：别让反代把「模型在思考」当成死连接
+
+- 症状：客户在前端看到 `ERR_CONNECTION_RESET`，而插件日志里那次调用还在跑、还在扣费。原因是反代的空闲超时远小于本机小模型的首 token 时间。
+- 做法：流式分支 `writeHead` 之后起一个 `setInterval`，写 `: keep-alive` 帧；`settleOnce()` 里 `stopBeat()`，并 `unref()` 保证不拖住进程退出。
+- 为什么是注释帧：SSE 规范里以 `:` 开头的行是注释，任何解析器都跳过；用一个空 `data:` 反而会污染客户端的 token 流。
+- 只对 `text/event-stream` 生效；缓冲（非流式）分支本来就会等完整响应，心跳没有意义，也不该在计费头前后插字节。
+- 心跳不进 `captured`，所以 usage 解析与「按字符估算」两条计价路径都不受影响（实测 7/5 token 与关闭心跳时一致）。
+- 默认 15000ms，`saleHeartbeatMs: 0` 关闭；配置在 `DEFAULTS` 与 `cordis.patch.yml` 两处都写明。
+- 实测（工作区 `beat-e2e.mjs` + `fake-late-stream.mjs` / `fake-late-server.sh`，上游 1200ms 后才有第一个 chunk）：心跳 250ms → `BEATS 4 first_at 257 last_at 1011`、`FIRST_DATA_AT 1219`、`BILLED 7 5 1`；心跳 0 → `BEATS 0 FIRST_DATA_AT 1218`、`BILLED 7 5 1`。
