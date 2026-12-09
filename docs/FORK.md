@@ -519,3 +519,12 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 面板一秒轮询一次 `saleLive`，用现成的 `sparkline()` 画次数；峰值与在途各取一个数，避免一张图两种量纲。
 - 实测（工作区 `live-e2e.mjs` + `fake-llama-server.sh`）：安静时 `QUIET peak 0 sum 0 len 60 inflight 0`；两次调用后 `HOT peak 2 sum 2 last_calls 2 credits 0.000098`、`OLDEST_FIRST true`。
 - 单测 `test/sale-live.test.mjs` 4 条（补零、空 map 不崩、秒数夹取、窗外桶被忽略）。
+
+### 自检：走一遍客户的路，然后把痕迹擦掉
+
+- 卖家的第一个问题是「是不是我这边坏了」，而配置面板回答不了它——只有一次真的 HTTP 请求能回答。所以 `saleSmoke` 用临时密钥（1 积分、rpm 不限、只允许这一个模型）打本机售卖端口，走鉴权 → 转发 → 计费 → 台账全链路。
+- 临时密钥用完即删：`saleKeys(state).filter(...)` 后 `save`，余额随密钥一起消失，不会在客户列表里留垃圾。
+- 成功与否看 `steps.every(ok)`；每一步都带 detail（HTTP 码、耗时、首字节、心跳次数、扣费金额、token 数），红了直接指出是哪一层。
+- 必须用**流式**请求：非流式的账单在响应头里，测不到心跳与 SSE 转发；流式才覆盖「边收边发 + 末尾结算」这条真实路径。
+- 已知取舍：台账里会留一行 `自检（可删）` 并把那零点几个积分算进当日累计。抹掉它就得改台账语义（流水是审计证据，不能事后删），所以只在文案上说明。
+- 实测（工作区 `smoke-e2e.mjs` + `fake-llama-server.sh`）：`OFF_SMOKE ["售卖端口"]`、`NO_MODEL false ["true:售卖端口","false:模型在跑"]`、`SMOKE true credits 0.000049` 七步全绿、`TEMP_KEY_REMOVED true 0 0`、`LEDGER_LABEL 自检（可删） 5 7`。

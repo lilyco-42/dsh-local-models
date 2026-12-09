@@ -1791,6 +1791,9 @@ const [queueText, setQueueText] = React.useState('')
       // Last minute, one bucket per second: a burst and a trickle look different
       // here long before they look different in the ledger.
       const [traffic, setTraffic] = React.useState(null)
+      // Result of the sell-side self-check: one real call, then rolled back.
+      const [smoke, setSmoke] = React.useState(null)
+      const [smoking, setSmoking] = React.useState(false)
 
       const refresh = React.useCallback(() => {
         void call({ op: 'sale' }).then((r) => {
@@ -1990,6 +1993,18 @@ const [queueText, setQueueText] = React.useState('')
           if (!r.ok) return setNotice(r.error ?? '设置失败')
           setSale(r.sale)
           setNotice(`同时在途上限：${r.sale.queue.max || '不限'}`)
+        })
+      }
+      // One real call through the sale port, then the temporary key is deleted.
+      const runSmoke = () => {
+        setSmoking(true)
+        setSmoke(null)
+        void call({ op: 'saleSmoke' }).then((r) => {
+          setSmoking(false)
+          if (!r.ok && !r.steps) return setNotice(r.error ?? '自检失败')
+          setSmoke({ ok: r.ok, steps: r.steps ?? [], credits: r.credits })
+          setNotice(r.ok ? '自检通过' : '自检有一项没过')
+          refresh()
         })
       }
       // Cross-site access is opt-in: a public port answering '*' to every site
@@ -2322,6 +2337,15 @@ const [queueText, setQueueText] = React.useState('')
           }),
           h('button', { style: css.btn(false), disabled: busy, onClick: saveQueue }, '保存上限'),
         ),
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '10px', alignItems: 'center' } },
+          h('button', { style: css.btn(true), disabled: smoking, onClick: runSmoke }, smoking ? '自检中…' : '自检一次'),
+          h('span', { style: css.mono }, smoke ? (smoke.ok ? '全部通过 · 扣了 ' + Number(smoke.credits ?? 0).toFixed(6) + ' 积分（临时密钥已删）' : '有一步没过，见下面') : '用临时密钥真实调用一次，检查端口/计费/流水'),
+        ),
+        smoke && smoke.steps
+          ? h('div', { style: { ...css.mono, marginBottom: '10px' } },
+              ...(smoke.steps ?? []).map((one, index) => h('div', { key: one.name + index }, (one.ok ? '✓ ' : '✗ ') + one.name + (one.detail ? ' · ' + one.detail : ''))),
+            )
+          : null,
         h('div', { style: { ...css.mono, marginBottom: '6px' } },
           '跨域：' + (sale?.cors || '关闭') + ' · 浏览器直连时用，多个来源用逗号分隔，例如 https://app.example.com 或 *.example.com',
         ),
