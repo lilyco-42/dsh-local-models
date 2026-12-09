@@ -1656,6 +1656,7 @@ window.__ModuleLoader__.load({
       const [invite, setInvite] = React.useState(null)
       const [publicUrl, setPublicUrl] = React.useState('')
       const [fresh, setFresh] = React.useState(null)
+      const [topupNote, setTopupNote] = React.useState('')
       const [pricing, setPricing] = React.useState({ input: '', output: '' })
       const [ledger, setLedger] = React.useState([])
       const [report, setReport] = React.useState(null)
@@ -1752,7 +1753,7 @@ window.__ModuleLoader__.load({
       }
 
       const topUp = (entry, add) => {
-        void call({ op: 'saleKeyCredit', id: entry.id, add }).then((r) => {
+        void call({ op: 'saleKeyCredit', id: entry.id, add, note: topupNote }).then((r) => {
           if (r.ok) setSale(r.sale)
           else setNotice(r.error ?? '充值失败')
         })
@@ -1882,6 +1883,7 @@ window.__ModuleLoader__.load({
         h('button', { style: css.btn(false), onClick: () => setInvite({ key: entry.prefix + '…', label: entry.label }) }, '说明'),
         entry.quota == null ? null : h('button', { style: css.btn(false), onClick: () => resetQuota(entry) }, '归零'),
         h('button', { style: css.btn(false), onClick: () => topUp(entry, 100) }, '+100'),
+        h('button', { style: css.btn(false), onClick: () => topUp(entry, -100) }, '−100'),
         h('button', { style: css.btn(false), onClick: () => flip(entry) }, entry.disabled ? '启用' : '停用'),
         h('button', { style: css.btn(false), onClick: () => drop(entry) }, '删除'),
       )
@@ -2022,8 +2024,31 @@ window.__ModuleLoader__.load({
             )
           : null,
         keys.length
-          ? h('div', null, keys.map(keyRow))
+          ? h('div', null,
+              h('input', {
+                value: topupNote,
+                placeholder: '充值备注，例如 微信转账 30 元（下一笔充值会记上）',
+                onChange: (event) => setTopupNote(event.target.value),
+                style: { ...css.tierInput, width: '100%', marginBottom: '8px' },
+              }),
+              keys.map(keyRow),
+            )
           : h('div', { style: css.empty }, '还没有客户密钥。新建一把，把它发给对方就能按量调用。'),
+        (sale?.topups ?? []).length
+          ? h('div', { style: { marginTop: '14px' } },
+              h('div', { style: { ...css.mono, marginBottom: '6px' } }, '收款记录（新→旧）'),
+              ...(sale?.topups ?? []).map((item, index) => h('div', { key: (item.at ?? '') + index, style: css.row },
+                h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
+                  h('div', null, `${item.label || '未命名'} · ${Number(item.credits) > 0 ? '+' : ''}${Number(item.credits ?? 0).toFixed(6)} 积分`),
+                  h('div', { style: css.mono }, [
+                    String(item.at ?? '').replace('T', ' ').slice(0, 19),
+                    item.note ? ' · ' + item.note : '',
+                    item.balance == null ? '' : ' · 余 ' + Number(item.balance).toFixed(6),
+                  ].join('')),
+                ),
+              )),
+            )
+          : null,
         ledger.length
           ? h('div', { style: { marginTop: '14px' } },
               h('div', { style: { ...css.mono, marginBottom: '6px' } }, '最近调用（新→旧）'),

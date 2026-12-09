@@ -305,6 +305,7 @@ curl http://<你的地址>:8890/v1/chat/completions \
 | 日额度 | `dailyQuota` 按本地日历日自动归零，超了回 403 `daily_quota_exhausted`；`/v1/me` 能看到 `daily_spent` / `daily_day` |
 | 试用 | `POST /v1/trial {"email"}` 自助领密钥（一邮箱一次、一地址一天一次），`GET /v1/trial` 看条款；面板一个开关 |
 | 落地页 | 浏览器打开销售端口根路径就是价目表 + 调用示例，不再是 404 |
+| 收款记录 | 每次 `+100` / `−100` 都记一行（时间、金额、余额、备注），面板「收款记录」可查；结账时不用再问「谁付了多少」 |
 | 客户自查 | `GET /account` 粘密钥看余额、额度、累计调用，不用写代码 |
 | HTTPS | 配 `saleTlsCert` / `saleTlsKey` 即可直接对公网开 TLS，不必非挂反代（证书读不到时自动退回 http 并在面板说明原因） |
 | 导出 | 「导出流水 CSV」按钮，字段与 `sale-ledger.jsonl` 一致；含逗号的客户名按 RFC 4180 加引号 |

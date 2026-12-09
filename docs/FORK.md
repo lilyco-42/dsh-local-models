@@ -188,6 +188,21 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 面板：模型列表为空时，「添加本地模型」下面多一个「一键试用（自动装运行时 + 下载 Qwen3-0.6B + 启动）」，运行中显示阶段与字节；失败显示宿主原话。
 - 实测（AMD 780M / Vulkan / 临时 DSH_HOME）：`status.provider.ok = true` → quickstart 下载 396,705,472 字节 → `stage=done「完成：模型已启动并接入模型选择器」` → `running[0].port=8500` → `/health {"status":"ok"}` → provider 只有一条 `local-m-b906275f-…`。把假 ctx 的配置编辑器换成没有 `llm-pi-ai` 行的版本后：`provider = {ok:false, error:"宿主里没有 llm-pi-ai 配置行…"}`、`providerIssues = {"m_b906275f-…":"找不到 llm-pi-ai 配置行，无法自动注册"}`。
 - 教训：后台任务的「完成」必须定义成调用方能依赖的状态（文件在盘上**且**已登记），否则任何 watcher 都会和它抢同一个写入。
+### 充值要留痕：余额回答不了「谁付了多少」
+
+- 只有一个 `credits` 数字时，月底对账只能靠记忆：客户说「我充过 30 块」，你无法反驳也无法确认。
+- 每笔 `saleKeyCredit` 现在都写一行 `{at, keyId, label, credits, balance, note}` 到 `state.saleTopups`，只保留最近 500 条——这是审计尾巴，不是数据库。
+- 面板的 `+100` / `−100` 都会带上「充值备注」输入框里的文本；负数是退款，记录里同样留痕。
+- `add: 0` 现在被拒绝（`充值金额必须是非零数字`）：一条金额为 0 的记录只会污染流水。
+- 实测：`TOPUP1 100` → `TOPUP2 -30` → 顺序 `-30,100`（新→旧）→ `PERSISTED 2` → `BALANCE 70`。
+
+### 状态文件：先写临时文件再 rename
+
+- `models.json` 里装着所有客户密钥和余额。原来的 `writeFileSync(path, …)` 是先截断再写：进程在中间被杀、或者磁盘写满，留下的就是半截 JSON，下次 `load()` 读不出来等于**客户全部消失**。
+- 改成写 `<path>.tmp-<pid>-<rand>` → `fsync` → `rename`。`rename` 在同一文件系统内是原子的，读者要么看到旧文件，要么看到新文件。
+- 单测直接钉住三件事：写完不留临时文件、`JSON.stringify` 抛错时旧文件原样、连续 20 次覆盖每次都还能解析。
+- 顺手把 `mode 0600` 保留到临时文件上：否则重命名之后密钥文件可能变成 0644。
+
 ### 销售端口自带 HTTPS：密钥不该走明文
 
 - 没反代的卖家默认只能开 `http://`，而客户每次调用都在头里带 `Authorization: Bearer sk-…`：同一条 WiFi、同一个咖啡馆网络里谁都能抓到。与其在文档里反复叮嘱「请务必挂 TLS 反代」，不如让插件自己支持。

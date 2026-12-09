@@ -10,7 +10,7 @@
  * extra argv, binary auto-discovery, and a CPU-only fallback.
  */
 
-import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, createWriteStream, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from 'node:fs'
 import { chmod, copyFile, readFile, readdir, rename, rm, stat, unlink } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import { freemem, homedir, networkInterfaces, totalmem } from 'node:os'
@@ -387,9 +387,25 @@ function readJson(path, fallback) {
   }
 }
 
-/** Write JSON with a trailing newline so diffs stay readable. */
-function writeJson(path, value, mode = 0o644) {
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode })
+/**
+ * Write JSON with a trailing newline so diffs stay readable.
+ *
+ * The store holds every customer key and balance, so it is never truncated in
+ * place: the body is written to a temp file, flushed to disk, and only then
+ * renamed over the original. A crash (or a full disk) leaves the previous
+ * store intact instead of a half-written one that reads back as empty.
+ */
+export function writeJson(path, value, mode = 0o644) {
+  const body = `${JSON.stringify(value, null, 2)}\n`
+  const temp = `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
+  const fd = openSync(temp, 'w', mode)
+  try {
+    writeSync(fd, body)
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+  renameSync(temp, path)
 }
 
 /** Read a request body as UTF-8 text, bounded. */
@@ -2529,6 +2545,7 @@ export function apply(ctx, config = {}) {
       publicUrl: state.salePublicUrl || cfg.salePublicUrl || '',
       pricing: salePrice(state),
       keys: saleKeys(state).map(saleView),
+      topups: (Array.isArray(state.saleTopups) ? state.saleTopups : []).slice(-20).reverse(),
       // What /v1/models will answer, so the panel can show the same list.
       catalog: state.models.map((m) => ({ id: 'local/' + m.id, name: m.name, ready: running.has(m.id) })),
       trial: {
@@ -3612,13 +3629,26 @@ export function apply(ctx, config = {}) {
       }
 
       // Top up (or claw back, with a negative amount) a metered key.
+      // Every movement leaves a row: at settlement time the question is always
+      // "who paid what", and a bare balance cannot answer it.
       case 'saleKeyCredit': {
         const state = load()
         const entry = saleKeys(state).find((k) => k.id === args.id)
         if (!entry) return { ok: false, error: '找不到这个密钥' }
         const delta = Number(args.add)
-        if (!Number.isFinite(delta)) return { ok: false, error: '充值金额必须是数字' }
+        if (!Number.isFinite(delta) || delta === 0) return { ok: false, error: '充值金额必须是非零数字' }
         entry.credits = Number((Number(entry.credits ?? 0) + delta).toFixed(6))
+        const topups = Array.isArray(state.saleTopups) ? state.saleTopups : []
+        topups.push({
+          at: new Date().toISOString(),
+          keyId: entry.id,
+          label: entry.label ?? '',
+          credits: delta,
+          balance: entry.credits,
+          note: String(args.note ?? '').slice(0, 120),
+        })
+        // Keep the tail only: this is an audit trail, not a database.
+        state.saleTopups = topups.slice(-500)
         save(state)
         return { ok: true, sale: saleState() }
       }
