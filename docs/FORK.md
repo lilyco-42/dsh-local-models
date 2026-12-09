@@ -604,3 +604,10 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - **重试上限 6 次**，且 `waitReady` 加了 `isDead` 回调：命令行为错而死掉的进程不该白等满 `startupTimeoutMs`（默认 180 秒）。
 - **丢了什么必须回传**。`start` 返回 `dropped`，`running[].dropped` 也写盘，面板用 warn 颜色提示；用户不知道参数被降级，会以为「AI 变笨了」。
 - **`ownerPid` 一起写进 runtime**：另一个实例（命令行、第二个窗口）看到 pid 活着且命令行含模型路径时不再误杀，丢掉的是「宿主崩溃后端口被复用」这一种边角情形。
+### 一条命令开店：补缺，而不是重装
+
+- **每个开关都必须幂等**。`--ensure-runtime` 先查 `status.serverExeFound`，`--download` 先查目录里有没有这个文件；否则重跑会重下 400 MB，最后没人敢把它写进 `ExecStart`。
+- **`--start` 必须能吃目录别名**。下载完的 id 是 `m_<uuid>`，让用户去 `models.json` 里抄一个 uuid 是纯自找的步骤；别名 → 文件名 → `models.path` 结尾匹配，三段就能翻译。
+- **等待作业要有终止条件**。运行时的状态机是 `state` 字段（`done`/`failed`/`cancelled`），下载看 `catalog[alias].downloaded`；只看 `progress` 永远等不到结束。
+- **真要抓类型**：`resolveRuntimeAsset` 曾经把「名字数组」和「资产对象」混着用——`pickRuntimeAsset` 收的是字符串，紧接着又读 `hit.name` / `hit.browser_download_url`，于是 URL 变成 `.../undefined`，GitHub 回 403，面板只显示「下载失败：HTTP 403」。API 能通时才复现，API 被限流走表回退时反而是好的，所以第一版 e2e 全绿。现在拆出 `pickRuntimeAssetInfo(assets, pattern)` 并单测三条。
+- **回退路径也要有测试**：`runtimeAssetName()`（表）与 API 是两条路，e2e 只覆盖了后者一次，前者靠单测守。

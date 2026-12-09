@@ -815,7 +815,22 @@ export function pickRuntimeAsset(names, pattern) {
     .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
 }
 
-async function resolveRuntimeAsset(build, platform, arch, backend) {
+
+/**
+ * The asset record behind a name match, with its download URL.
+ *
+ * pickRuntimeAsset works on names, but the download needs the URL the release
+ * API carries. Reading `.name` off a string yields undefined, which used to end
+ * as a request for `.../undefined` and a bare `HTTP 403` — the exact failure the
+ * unit test did not cover because it only exercised the name list.
+ */
+export function pickRuntimeAssetInfo(assets, pattern) {
+  const list = Array.isArray(assets) ? assets : []
+  const hit = pickRuntimeAsset(list.map((item) => String(item?.name ?? '')), pattern)[0]
+  if (!hit) return null
+  const found = list.find((item) => String(item?.name ?? '') === hit)
+  return { name: hit, url: String(found?.browser_download_url ?? '') }
+}async function resolveRuntimeAsset(build, platform, arch, backend) {
   const pattern = runtimeAssetPattern(platform, arch, backend)
   let lastError = '运行平台不受支持'
   if (pattern) {
@@ -828,8 +843,8 @@ async function resolveRuntimeAsset(build, platform, arch, backend) {
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         const release = await res.json()
         const assets = Array.isArray(release.assets) ? release.assets : []
-        const hit = pickRuntimeAsset(assets.map((item) => String(item.name)), pattern)[0]
-        if (hit) return { name: String(hit.name), url: String(hit.browser_download_url ?? '') }
+        const hit = pickRuntimeAssetInfo(assets, pattern)
+        if (hit) return hit
         lastError = `构建 ${build} 里没有匹配 ${pattern} 的资产`
       } catch (error) {
         lastError = String(error?.message ?? error)

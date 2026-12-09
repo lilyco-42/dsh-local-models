@@ -38,7 +38,9 @@ if (has('help') || has('h')) {
     '  --server-exe <path>    llama-server binary (else auto-discovered)',
     '  --enable               turn the sale proxy on in the store and keep it on',
     '  --disable              turn it off and exit',
-    '  --start <model id>     start this model before serving',
+    '  --ensure-runtime       install llama-server into the store when none is found',
+    '  --download <alias>     fetch a model from the built-in catalog (see --list-models)',
+    '  --start <id|alias>     start this model before serving',
     '  --buy                  open self-service buying at /buy (plans below)',
     '  --buy-note <text>      where to send the money, shown on /buy and the landing page',
     '  --plans <a:b,c:d>      credits:yuan per plan, default 10:1,50:5,200:20',
@@ -143,6 +145,65 @@ if (chore) {
   }
   process.exit(0)
 }
+
+const sleep = (ms) => new Promise((one) => setTimeout(one, ms))
+
+// A fresh seller has neither a llama-server nor a model. Both are jobs the panel
+// would run with progress bars; a headless node waits for them the boring way.
+// 'done' | 'failed' | 'cancelled' are the terminal states the plugin reports.
+const waitJob = async (read, timeoutMs = 1800000) => {
+  const started = Date.now()
+  for (;;) {
+    const job = await read()
+    if (!job || ['done', 'failed', 'cancelled', 'error'].includes(String(job.state))) return job
+    if (Date.now() - started > timeoutMs) return { ...job, state: 'failed', error: 'timed out waiting for the job' }
+    await sleep(1000)
+  }
+}
+
+// One command from an empty machine to a shop that answers: install the runtime,
+// fetch a model, then serve. Each piece is idempotent, so re-running skips what
+// is already there instead of downloading 400 MB again.
+if (has('ensure-runtime')) {
+  const before = await ask({ op: 'status' })
+  if (before.serverExeFound) {
+    console.error('llama-server already present:', before.serverExe)
+  } else {
+    const kick = await ask({ op: 'installRuntime' })
+    if (!kick.ok) {
+      console.error('could not start the runtime download:', kick.error ?? 'unknown error')
+      process.exit(1)
+    }
+    const done = await waitJob(async () => (await ask({ op: 'status' })).runtime)
+    if (done?.state !== 'done') {
+      console.error('runtime install failed:', done?.error ?? done?.state ?? 'unknown')
+      process.exit(1)
+    }
+    console.error('llama-server installed:', done.path, done.version ?? '')
+  }
+}
+
+if (flag('download')) {
+  const alias = flag('download')
+  const kick = await ask({ op: 'download', alias })
+  if (!kick.ok) {
+    console.error('could not start the download:', kick.error ?? 'unknown error')
+    process.exit(1)
+  }
+  const done = await waitJob(async () => {
+    const view = await ask({ op: 'catalog' })
+    const entry = (view.entries ?? []).find((one) => one.alias === alias)
+    // `downloaded` flips once the file is on disk and registered; progress alone
+    // says nothing about the store entry existing.
+    if (entry?.downloaded) return { state: 'done', path: entry.path ?? '' }
+    return entry?.progress ?? { state: 'downloading' }
+  })
+  if (done?.state !== 'done') {
+    console.error('download failed:', done?.error ?? done?.state ?? 'unknown')
+    process.exit(1)
+  }
+  console.error('model ready:', alias)
+}
 if (has('enable')) {
   const on = await ask({ op: 'saleEnable', enable: true })
   if (!on.ok) {
@@ -152,9 +213,20 @@ if (has('enable')) {
   await new Promise((one) => setTimeout(one, 200))
 }
 if (flag('start')) {
-  const model = (await ask({ op: 'sale' })).sale.catalog.find((one) => one.id === 'local/' + flag('start') || one.id === flag('start'))
-  const started = await ask({ op: 'start', id: flag('start') })
-  console.log('start', started.ok ? started.endpoint ?? 'ok' : started.error ?? 'failed', model ? '' : '(not in this store)')
+  // Accept the catalog alias too: after --download qwen3-0.6b the id is a uuid
+  // nobody can type, and asking the user to copy it out of models.json is a
+  // step that exists only because the CLI was lazy.
+  const wanted = flag('start')
+  const models = (await ask({ op: 'list' })).models ?? []
+  let id = wanted
+  if (!models.some((one) => one.id === wanted)) {
+    const entry = ((await ask({ op: 'catalog' })).entries ?? []).find((one) => one.alias === wanted)
+    const base = entry ? String(entry.file).split('/').pop() : ''
+    const hit = base ? models.find((one) => String(one.path).endsWith(base)) : null
+    if (hit) id = hit.id
+  }
+  const started = await ask({ op: 'start', id })
+  console.log('start', started.ok ? started.endpoint ?? 'ok' : started.error ?? 'failed', models.some((one) => one.id === id) ? '' : '(not in this store)')
 }
 if (has('trial')) {
   // Strangers need a door: without this the landing page shows a trial offer

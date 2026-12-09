@@ -264,3 +264,30 @@ text  content-type: text/plain; charset=utf-8
       新订单 ORDMXG7NC7W-MD4T · 10 积分 / ¥1 | 邮箱：bu***@example.com | 付款方式：微信转账 | 确认收款：--confirm ORDMXG7NC7W-MD4T
 test  test notification sent: HTTP 200 32ms（退出码 0）
 ```
+
+## 从空机器到开店（实测）
+
+```bash
+node tools/serve-sale.mjs \
+  --store ~/.dsh-sale/local-models --port 8890 \
+  --ensure-runtime --download qwen3-0.6b --start qwen3-0.6b \
+  --enable --public-url https://api.example.com/v1 --key demo --credits 5
+```
+
+`--ensure-runtime` 会按本机后端选资产（AMD 走 `bin-ubuntu-vulkan-x64`，NVIDIA 走 `bin-ubuntu-cuda-<版本>-x64`），装到 `<store>/bin/llama-server`——正好是插件 `resolveServerExe` 的托管路径，所以面板与 headless 节点共用同一份二进制。
+
+验收（本机实测，2026-12-09）：
+
+```
+llama-server installed: …/bin/llama-server  version: 1.1.1-dev (build 13070)
+model ready: qwen3-0.6b                      396705472 字节，与目录表一致
+start http://127.0.0.1:8204/v1
+key (shown once): sk-…
+GET  /health               → {"status":"ok","models":{"total":1,"ready":1}}
+GET  /v1/models (带 key)    → 1 个模型，1.5 / 6 积分每百万
+POST /v1/chat/completions  → 200，x-sale-credits: 0.001025，x-sale-balance: 4.998975
+GET  /v1/me                → requests 1，last_cost 0.001025
+GET  / (不带 key)           → 401 missing_key
+```
+
+重跑是幂等的：运行时与模型都在时直接跳过，可以放进 systemd 的 `ExecStart`。
