@@ -1784,6 +1784,8 @@ window.__ModuleLoader__.load({
       const [buyNote, setBuyNote] = React.useState('')
       const [plansText, setPlansText] = React.useState('')
       const [orders, setOrders] = React.useState([])
+      // One paragraph for the morning: today's numbers and who is waiting.
+      const [brief, setBrief] = React.useState(null)
 
       const refresh = React.useCallback(() => {
         void call({ op: 'sale' }).then((r) => {
@@ -1797,6 +1799,9 @@ window.__ModuleLoader__.load({
         })
         void call({ op: 'saleFollowUps' }).then((r) => {
           if (r.ok) setFollow(r.list ?? [])
+        })
+        void call({ op: 'saleBrief' }).then((r) => {
+          if (r.ok) setBrief(r.brief)
         })
         void call({ op: 'saleOrders' }).then((r) => {
           if (r.ok) setOrders(r.orders ?? [])
@@ -2186,6 +2191,12 @@ window.__ModuleLoader__.load({
                 style: { ...css.tierInput, width: '100%', fontFamily: 'monospace', fontSize: '12px' },
               }),
               h('button', { style: css.btn(true), disabled: busy || !restoreText.trim(), onClick: restoreBackup }, '导入'),
+            )
+          : null,
+        brief?.text
+          ? h('div', { style: { ...css.row, alignItems: 'flex-start', marginBottom: '12px' } },
+              h('pre', { style: { ...css.mono, flex: '1 1 auto', margin: 0, whiteSpace: 'pre-wrap', fontSize: '12px' } }, brief.text),
+              h('button', { style: css.btn(false), onClick: () => copyText(brief.text) }, '复制简报'),
             )
           : null,
         sale?.catalog?.length

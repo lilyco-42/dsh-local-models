@@ -159,6 +159,76 @@ export function saleOrderTake(order) {
   order.keyPlain = null
   return key
 }
+/**
+ * One screen the seller can send to themselves every morning: what happened
+ * today, what is waiting for a human, and who to message first. Everything is
+ * derived from the ledger and the order table, so it cannot drift from them.
+ */
+const BRIEF_REASONS = {
+  order_stale: '下单未付款',
+  broke: '余额用完',
+  expired: '已到期',
+  quota_done: '额度用完',
+  expiring: '快到期',
+  low_credits: '余额偏低',
+  idle: '两周没调用',
+  never_used: '建好还没用过',
+}
+
+export function saleBrief({ rows = [], keys = [], orders = [], now = Date.now(), soonDays = 3 } = {}) {
+  const pad = (value) => String(value).padStart(2, '0')
+  const dayOf = (value) => {
+    const at = value instanceof Date ? value : new Date(value)
+    if (Number.isNaN(at.getTime())) return 'unknown'
+    return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`
+  }
+  const today = dayOf(new Date(now))
+  let calls = 0
+  let tokens = 0
+  let credits = 0
+  const byKey = new Map()
+  for (const row of rows) {
+    if (dayOf(row.at) !== today) continue
+    calls += 1
+    tokens += Number(row.promptTokens ?? 0) + Number(row.completionTokens ?? 0)
+    credits += Number(row.credits ?? 0)
+    const id = row.keyId ?? '?'
+    byKey.set(id, {
+      label: row.label || row.prefix || '未命名',
+      credits: Number(((byKey.get(id)?.credits ?? 0) + Number(row.credits ?? 0)).toFixed(6)),
+    })
+  }
+  credits = Number(credits.toFixed(6))
+  const follow = saleFollowUps({ keys, rows, now, soonDays })
+  const nudges = saleOrderNudges({ orders, now })
+  const pending = orders.filter((one) => one?.status === 'pending')
+  const lines = []
+  lines.push(calls ? `今天 ${calls} 次调用 · ${tokens} tokens · ${credits} 积分` : '今天还没有调用')
+  if (pending.length) {
+    const oldest = Math.max(...nudges.map((one) => Number(one.hours ?? 0)), 0)
+    lines.push(oldest ? `待确认订单 ${pending.length} 张 · 最久的等了 ${oldest} 小时` : `待确认订单 ${pending.length} 张`)
+  }
+  if (follow.length || nudges.length) {
+    const who = [...nudges.slice(0, 2), ...follow.slice(0, 3)].map((one) => {
+      const reason = BRIEF_REASONS[one.reason] ?? one.reason
+      return `${one.label || '未命名'}（${reason}）`
+    })
+    lines.push(`要联系 ${nudges.length + follow.length} 人：${who.join('、')}${nudges.length + follow.length > who.length ? ' 等' : ''}`)
+  }
+  const best = [...byKey.values()].sort((a, b) => b.credits - a.credits)[0]
+  if (best && best.credits > 0) lines.push(`今天花得最多：${best.label} ${best.credits.toFixed(6)} 积分`)
+  // A quiet day must still read as a sentence, not as a header with no body.
+  if (!calls && lines.length === 1) lines.push('没有待确认的订单，也没有要联系的客户。')
+  return {
+    today: { calls, tokens, credits },
+    pendingOrders: pending.length,
+    urgent: nudges.length + follow.length,
+    top: best ?? null,
+    lines,
+    text: lines.join('\n'),
+  }
+}
+
 export const FOLLOW_UP_ORDER = ['order_stale', 'broke', 'expired', 'quota_done', 'expiring', 'low_credits', 'idle', 'never_used']
 
 export function saleFollowUps({ keys = [], rows = [], now = Date.now(), soonDays = 3, idleDays = 14, lowCredits = 0.5 } = {}) {
@@ -4567,6 +4637,12 @@ const saleInflight = new Map()
         }))
         return { ok: true, list: [...orders, ...keys] }
       }
+      // One paragraph the seller can paste into their own chat every morning.
+      case 'saleBrief': {
+        const state = load()
+        return { ok: true, brief: saleBrief({ rows: saleLedgerRows(), keys: saleKeys(state), orders: state.saleOrders ?? [] }) }
+      }
+
       case 'saleReport': {
         const rows = saleLedgerRows()
         const empty = { today: { calls: 0, credits: 0, tokens: 0 }, days: [], top: [], total: { calls: 0, credits: 0 } }
