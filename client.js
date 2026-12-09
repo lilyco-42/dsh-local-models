@@ -296,6 +296,11 @@ window.__ModuleLoader__.load({
         'sale.defaultPrice': '默认价格：输入 {input} · 输出 {output} 积分 / 百万 token（1 元 = 10 积分）',
         'sale.savePrice': '改价',
         'sale.autoStartLine': '按需启动：{state} · 客户请求一个停着的模型时自动加载（显卡被别的模型占着就返回 503 gpu_busy）',
+        'sale.restartSaved': '崩溃自动重启：{state}',
+        'sale.restartLine': '崩溃自动重启：{state} · 上次 {at} 第 {n} 次（延迟 {delay} ms）',
+        'sale.restartGaveUp': '崩溃自动重启：已连续失败 {n} 次，停止重试（修好后手动启动一次即可清空）',
+        'sale.restartOn': '开启崩溃自动重启',
+        'sale.restartOff': '关闭崩溃自动重启',
         'sale.on': '开',
         'sale.off': '关闭',
         'sale.autoStartOff': '关闭按需启动',
@@ -601,6 +606,11 @@ window.__ModuleLoader__.load({
         'sale.defaultPrice': 'Default price: {input} input · {output} output credits per million tokens (1 yuan = 10 credits)',
         'sale.savePrice': 'Save price',
         'sale.autoStartLine': 'Start on demand: {state} · a request for a stopped model loads it (returns 503 gpu_busy while another model holds the GPU)',
+        'sale.restartSaved': 'Restart after a crash: {state}',
+        'sale.restartLine': 'Restart after a crash: {state} · last {at}, attempt {n}, after {delay} ms',
+        'sale.restartGaveUp': 'Restart after a crash: gave up after {n} failed attempts (start it by hand once it is fixed)',
+        'sale.restartOn': 'Bring crashed models back',
+        'sale.restartOff': 'Stop restarting crashed models',
         'sale.on': 'on',
         'sale.off': 'off',
         'sale.autoStartOff': 'Turn start-on-demand off',
@@ -2731,6 +2741,20 @@ const [queueText, setQueueText] = React.useState('')
           else setNotice(r.error ?? t('sale.errModify', '修改失败'))
         })
       }
+      // Keeps the shop up when the model dies on its own; a deliberate stop is
+      // never resurrected.
+      const toggleAutoRestart = () => {
+        setBusy(true)
+        void call({ op: 'autoRestartSet', enabled: !sale?.restart?.auto }).then((r) => {
+          setBusy(false)
+          if (r.ok) {
+            refresh()
+            setNotice(t('sale.restartSaved', '崩溃自动重启：{state}', {
+              state: r.autoRestart ? t('sale.on', '开') : t('sale.off', '关'),
+            }))
+          } else setNotice(r.error ?? t('sale.errModify', '修改失败'))
+        })
+      }
 
       const saveSaleNote = () => {
         setBusy(true)
@@ -3098,6 +3122,30 @@ const [queueText, setQueueText] = React.useState('')
           h('button', { style: css.btn(false), disabled: busy, onClick: toggleAutoStart }, sale?.autoStart
             ? t('sale.autoStartOff', '关闭按需启动')
             : t('sale.autoStartOn', '开启按需启动')),
+        ),
+        h('div', { style: { ...css.mono, marginBottom: '6px' } },
+          sale?.restart?.stopped?.id
+            ? t('sale.restartGaveUp', '崩溃自动重启：已连续失败 {n} 次，停止重试（修好后手动启动一次即可清空）', {
+              n: sale.restart.stopped.attempts ?? 0,
+            })
+            : sale?.restart?.last?.id
+              ? t('sale.restartLine', '崩溃自动重启：{state} · 上次 {at} 第 {n} 次（延迟 {delay} ms）', {
+                state: sale?.restart?.auto === false ? t('sale.off', '关') : t('sale.on', '开'),
+                at: String(sale.restart.last.at ?? '').slice(11, 19),
+                n: sale.restart.last.attempt ?? 1,
+                delay: sale.restart.last.delay ?? 0,
+              })
+              : t('sale.restartLine', '崩溃自动重启：{state} · 上次 {at} 第 {n} 次（延迟 {delay} ms）', {
+                state: sale?.restart?.auto === false ? t('sale.off', '关') : t('sale.on', '开'),
+                at: '-',
+                n: 0,
+                delay: 0,
+              }),
+        ),
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px' } },
+          h('button', { style: css.btn(false), disabled: busy, onClick: toggleAutoRestart }, sale?.restart?.auto === false
+            ? t('sale.restartOn', '开启崩溃自动重启')
+            : t('sale.restartOff', '关闭崩溃自动重启')),
         ),
         h('div', { style: { ...css.mono, marginBottom: '6px' } },
           t('sale.queueLine', '同时在途：{max}{live} · 满了给 503 queue_full，本机只有一张显卡时建议 1–2', {

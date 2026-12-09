@@ -546,3 +546,12 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 启动失败按宿主返回的机器可读 `reason` 选英文句子，后面仍拼上 llama-server 的原始报错：翻译是给用户看的，原文是给 issue 用的。
 - 插槽注册的 `label` 在 `apply()` 时求值，所以语言切换要等下一次 `apply()`（宿主换语言会重载客户端插件）；面板内的按钮则在每次渲染时读 `t`，立即生效。
 - 实测 `test/locale.test.mjs`：在沙箱里 `new Function('window', code)` 跑 `client.js`，假 `ctx` 捕获 `locale.register` 与 `slots.register` 的参数 —— zh/en 键集合一致、英文值不含 CJK、label 跟随语言、无服务时回落中文。
+### 模型崩了：有上限的自动重启
+
+- 触发条件只有一个：子进程在插件**没有主动杀**它的前提下退出（`proc.dshStop` 为假）。`stop()` 与「启动后等不到 /health」两条路径都会先打这个标记，所以用户的停止不会被偷偷撤销，坏二进制也不会被当成崩溃重试。
+- 计数在 `restartLog`（内存 Map，`{count, first}`），判定是纯函数 `restartPlan(entry, max, now, windowMs=600000)`：窗口过期视为新事故，否则第 n 次延迟 `2000 × n`（2s / 4s / 6s）。用递增延迟而不是固定 2 秒，是为了让「驱动刚重置」和「这个量化根本载入不了」表现不同。
+- **只有人发起的启动才清零计数**。第一版在 `/health` 通过后无条件 `restartLog.delete(id)`，结果一个载入 1.5 秒就死的模型永远停在「第 1 次」，无限重启——e2e 的 `LAST_RESTART attempt` 停在 1 而不是爬到 3 才发现。现在 `start(fresh, id, { fromRestart: true })` 带标记，supervisor 的调用保留计数，人的调用清零。
+- 退出回调顺手清掉 `model.runtime` 并落盘：记录比进程活得久，不清的话面板会一直显示一个已经死掉的 endpoint，客户也在 `/v1/models` 看到 `ready:true`。
+- 放弃时写 `state.restartStopped = { id, at, attempts }`，面板显示「已连续失败 N 次，停止重试」；手动启动成功后这行自动消失。
+- 面板开关是 `autoRestartSet`，落 `state.autoRestart`；关闭时不重启也不保留 `lastRestart`，免得下次打开看到一条历史记录以为刚崩过。
+- 实测（工作区 `restart-e2e.mjs` + `fake-crashy.mjs`：`/health` 200 后 1.5s 自杀）：`LAST_RESTART attempt 3 delay 6000` → `GAVE_UP attempts 3` → `RUNNING_END []`；关掉开关后再崩 `NO_RESTART_WHEN_OFF true`；手动停止 `STOP_NO_RESTART true []`。单测 `test/restart-plan.test.mjs` 6 条。

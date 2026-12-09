@@ -392,6 +392,28 @@ export const saleCost = (promptTokens, completionTokens, inputPerM, outputPerM) 
 /** Host services this plugin reads. */
 export const inject = ['webServer']
 
+/**
+ * Decide whether a crashed model may be started again.
+ *
+ * A server that dies on every load must not turn into a restart loop: attempts
+ * are counted inside a window, and a crash long after the last one starts a
+ * fresh count. The delay grows with the attempt so a broken binary is retried
+ * three times, not three hundred.
+ */
+export function restartPlan(entry, max = 3, now = Date.now(), windowMs = 600000) {
+  const cap = Number(max ?? 0)
+  const last = entry && typeof entry === 'object' ? entry : null
+  const count = last && Number.isFinite(last.count) ? last.count : 0
+  const first = last && Number.isFinite(last.first) ? last.first : now
+  const span = Math.max(1000, Number(windowMs) || 600000)
+  const fresh = now - first > span
+  const used = fresh ? 0 : count
+  if (!(cap > 0) || used >= cap) {
+    return { allowed: false, count: used, first: fresh ? now : first, delay: 0 }
+  }
+  const next = used + 1
+  return { allowed: true, count: next, first: fresh ? now : first, delay: 2000 * next }
+}
 const DEFAULTS = {
   modelsDir: 'local-models',
   portStart: 8200,
@@ -454,6 +476,12 @@ const DEFAULTS = {
     { credits: 200, yuan: 20 },
   ],
   saleAutoStart: false,
+  // A model that dies on its own (driver reset, OOM, a killed child) is
+  // brought back, because a shop that only sells while the seller is awake
+  // is not a shop. Disabled for deliberate stops, and capped so a model that
+  // never loads cannot spin forever.
+  autoRestart: true,
+  autoRestartMax: 3,
   // Shop-wide ceiling on in-flight calls. 0 = unlimited; one GPU usually
   // wants 1-2 so a queue never builds up behind a single card.
   saleMaxInflight: 0,
@@ -1879,6 +1907,50 @@ export function apply(ctx, config = {}) {
   /** Why the last launch-parameter derivation failed, per model id. */
   const launchFailures = new Map()
 
+  /** Restart bookkeeping per model id: { count, first } inside one window. */
+  const restartLog = new Map()
+
+  /**
+   * Bring a model back after it died on its own.
+   *
+   * Deliberate stops (and a start that never became ready) set `proc.dshStop`,
+   * so they never reach here. The attempt count lives in `restartLog` and is
+   * cleared by a successful start, which is what separates "the driver
+   * hiccuped once" from "this build cannot load this model".
+   */
+  const scheduleRestart = (id) => {
+    const state = load()
+    if (state.autoRestart === false || cfg.autoRestart === false) return
+    const max = Number(state.autoRestartMax ?? cfg.autoRestartMax ?? 3)
+    const plan = restartPlan(restartLog.get(id), max, Date.now())
+    restartLog.set(id, { count: plan.count, first: plan.first })
+    if (!plan.allowed) {
+      state.restartStopped = { id, at: new Date().toISOString(), attempts: plan.count }
+      save(state)
+      return
+    }
+    const note = load()
+    note.lastRestart = { id, at: new Date().toISOString(), attempt: plan.count, delay: plan.delay }
+    save(note)
+    const timer = setTimeout(() => {
+      const fresh = load()
+      if (!fresh.models.some((model) => model.id === id)) return
+      void start(fresh, id, { fromRestart: true }).then((result) => {
+        if (result?.ok) return
+        const after = load()
+        after.lastRestart = {
+          id,
+          at: new Date().toISOString(),
+          attempt: plan.count,
+          delay: plan.delay,
+          error: result?.error ?? '',
+        }
+        save(after)
+      })
+    }, plan.delay)
+    if (typeof timer.unref === 'function') timer.unref()
+  }
+
   /** Launch configuration for one model: derived once, then remembered. */
   const launchParams = async (model, force = false) => {
     if (model.launch && !force) return model.launch
@@ -2244,7 +2316,19 @@ export function apply(ctx, config = {}) {
     // here erases the replacement and the plugin then believes nothing runs.
     proc.once('exit', () => {
       const current = running.get(id)
-      if (current && current.proc === proc) running.delete(id)
+      const owned = Boolean(current && current.proc === proc)
+      if (owned) running.delete(id)
+      // A deliberate stop, or a start that never became ready, is not a crash.
+      if (!owned || proc.dshStop) return
+      // The record outlives the process, so the panel would keep claiming a
+      // dead endpoint is live until the next start overwrites it.
+      const fresh = load()
+      const record = fresh.models.find((model) => model.id === id)
+      if (record?.runtime) {
+        delete record.runtime
+        save(fresh)
+      }
+      scheduleRestart(id)
     })
     running.set(id, { proc, port, model: model.id })
 
@@ -2258,6 +2342,9 @@ export function apply(ctx, config = {}) {
 
     const ready = await waitReady(port, cfg.startupTimeoutMs)
     if (!ready) {
+      // Reported to the caller, not retried: a server that never loads must
+      // not be restarted by the supervisor behind the user's back.
+      proc.dshStop = true
       killTree(proc.pid)
       running.delete(id)
       delete model.runtime
@@ -2280,6 +2367,11 @@ export function apply(ctx, config = {}) {
 
     // Refresh the route: the model was registered at add time with an estimate,
     // and the real launch parameters are now known.
+    // A server that reached /health resets the crash counter when a person
+    // started it: that is a new incident. A supervisor restart must keep the
+    // count, or a model that dies a second after loading is restarted forever.
+    if (!options?.fromRestart) restartLog.delete(id)
+    delete state.restartStopped
     const registration = noteProvider(model, await registerProvider(model, port, launch).catch((error) => ({
       ok: false,
       error: String(error?.message ?? error),
@@ -2308,6 +2400,8 @@ export function apply(ctx, config = {}) {
       }
       return { ok: true, message: '当前未运行' }
     }
+    // Deliberate: the supervisor must not bring this one back.
+    entry.proc.dshStop = true
     killTree(entry.proc.pid)
     running.delete(id)
     if (model) {
@@ -3898,6 +3992,13 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
         pending: (Array.isArray(state.saleOrders) ? state.saleOrders : []).filter((one) => one.status === 'pending').length,
         paid: (Array.isArray(state.saleOrders) ? state.saleOrders : []).filter((one) => one.status === 'paid').length,
       },
+      // Uptime insurance: the panel shows whether a crashed model is being
+      // brought back, and when the supervisor gave up.
+      restart: {
+        auto: state.autoRestart !== false,
+        last: state.lastRestart ?? null,
+        stopped: state.restartStopped ?? null,
+      },
       trial: {
         ...trialCfg(state),
         issued: Array.isArray(state.saleTrials) ? state.saleTrials.length : 0,
@@ -5419,6 +5520,16 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
         save(state)
         return { ok: true, sale: saleState() }
       }
+      // Keeping the shop up is a seller setting, so it lives next to the
+      // selling switches even though the restart itself is generic.
+      case 'autoRestartSet': {
+        const state = load()
+        state.autoRestart = Boolean(args.enabled)
+        if (!state.autoRestart) delete state.lastRestart
+        delete state.restartStopped
+        save(state)
+        return { ok: true, autoRestart: state.autoRestart }
+      }
 
       // The sentence customers see when their balance hits zero.
       case 'saleTopupSet': {
@@ -5516,6 +5627,12 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
           // Why the last launch-parameter derivation failed, per model. Without
           // it the panel could only say "cannot start" and never why.
           launchFailures: Object.fromEntries(launchFailures),
+          // A crashed model is brought back; the panel says when that happened
+          // so a silent recovery is still visible to the seller.
+          autoRestart: state.autoRestart !== false,
+          autoRestartMax: Number(state.autoRestartMax ?? cfg.autoRestartMax ?? 3),
+          lastRestart: state.lastRestart ?? null,
+          restartStopped: state.restartStopped ?? null,
           // Prefill for the panel's relay tab, so the address lives in one place.
           relayUrl: cfg.relayUrl,
           lanAddresses,
