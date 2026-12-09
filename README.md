@@ -373,6 +373,8 @@ curl -s http://127.0.0.1:8890/v1/statement -H 'Authorization: Bearer sk-…'   #
 
 `/v1/statement` 与面板用的是同一个生成函数，所以两边数字必然一致；它和 `/v1/me` 一样是软鉴权——余额扣成负数也能看，不然客户看不到账单就无法知道为什么调不通。
 
+备份：面板「售卖 → 备份全部数据」下载一个 JSON，包含密钥（sha256 哈希、不含明文）、余额、收款记录、价格、试用设置和全部流水。换机器时它是唯一能带走的东西，也是最省事的账本留档。
+
 ```bash
 curl -si http://127.0.0.1:8890/v1/chat/completions -H 'Authorization: Bearer sk-…' \
   -H 'content-type: application/json' -d '{"model":"local/m_x","messages":[{"role":"user","content":"hi"}]}' \

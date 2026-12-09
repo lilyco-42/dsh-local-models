@@ -1798,6 +1798,23 @@ window.__ModuleLoader__.load({
         })
       }
 
+      // The whole shop in one file: keys (hashes), balances, top-ups, ledger.
+      const backupAll = () => {
+        void call({ op: 'saleBackup' }).then((r) => {
+          if (!r.ok) return setNotice(r.error ?? '备份失败')
+          const blob = new Blob([r.json], { type: 'application/json;charset=utf-8' })
+          const href = URL.createObjectURL(blob)
+          const link = document.createElement('a')
+          link.href = href
+          link.download = r.filename
+          document.body.appendChild(link)
+          link.click()
+          document.body.removeChild(link)
+          URL.revokeObjectURL(href)
+          setNotice(`已备份 ${r.keys} 把密钥、${r.ledger} 条流水（${(r.bytes / 1024).toFixed(0)} KB）`)
+        })
+      }
+
       // Eight levels: enough to read a trend, few enough to stay one column wide.
       const SPARK = '▁▂▃▄▅▆▇█'
       const sparkline = (series) => {
@@ -1924,6 +1941,7 @@ window.__ModuleLoader__.load({
           : null,
         h('div', { style: { marginBottom: '10px' } },
           h('button', { style: css.btn(false), disabled: !ledger.length, onClick: exportCsv }, '导出流水 CSV'),
+          h('button', { style: { ...css.btn(false), marginLeft: '8px' }, onClick: backupAll }, '备份全部数据'),
         ),
         sale?.catalog?.length
           ? h('div', { style: { ...css.mono, marginBottom: '10px' } },

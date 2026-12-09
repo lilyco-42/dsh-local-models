@@ -324,3 +324,11 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 它必须是软鉴权：和 `/v1/me` 一样不判余额。余额扣成负数时客户仍然拿得到 402 的原因说明，否则「调不通 + 看不到账单」就成了死锁（实测 `WORKS_WHEN_BROKE 200`，改之前是 402）。
 - `/account` 页面加「对账单」按钮：同域 `fetch('/v1/statement')`，结果塞进 `<pre>`，并对 `& < >` 做转义——Markdown 里出现标签也不至于变成 HTML。
 - 单测没覆盖这一段（需要真实 HTTP），用 `statement-self.mjs` 走真实 sale 端口的 e2e：`SELF_STATEMENT 200 text/markdown` / `SAME_AS_PANEL true` / `NO_KEY 401` / `ACCOUNT_PAGE true` / `WORKS_WHEN_BROKE 200`。
+
+### 备份：一个 JSON 带走整家店
+
+- `saleBackup` 把 `keys`（含 `hash` 不含明文）、`topups`、`pricing`、`trial`、`ledger` 一起序列化返回；面板「备份全部数据」用 Blob 下载 `dsh-local-models-backup-YYYY-MM-DD.json`。
+- 只导哈希：备份能被还原出访问权的前提是清点里本来就没有可用密钥。e2e 断言 `NO_PLAINTEXT_KEY true`（JSON 里搜不到刚签发的 `sk-…`）。
+- 流水受 `saleLedgerRows` 的 8 MB 预算限制，备份的是最近约 4 万条；要完整历史就拿走 `sale-ledger*.jsonl` 原件。文档里写清楚，别让人以为备份等于全量。
+- 没有「一键还原」：写回 `models.json` 会覆盖正在跑的密钥状态，宁可让卖家手动挑字段，也不给一个误点就清零余额的按钮。
+- 实测 `backup-e2e.mjs`：`BACKUP true … keys=1 ledger=1 bytes=1558`、`KEY sk-iGiIvz9 64 9.999951 1`、`TOPUPS 1 支付宝 0.6 元 6`、`LEDGER_ROW` 字段齐全。

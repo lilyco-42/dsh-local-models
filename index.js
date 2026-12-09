@@ -3921,6 +3921,55 @@ export function apply(ctx, config = {}) {
         return { ok: true, rows: rows.length, csv, filename: `sale-ledger-${new Date().toISOString().slice(0, 10)}.csv` }
       }
 
+      // One file a seller can drop on a USB stick: keys, balances, top-ups and
+      // the ledger. Losing saleState is losing money, and a JSON dump is the
+      // only backup that does not need this plugin to restore.
+      case 'saleBackup': {
+        const state = load()
+        const payload = {
+          object: 'dsh-local-models-backup',
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          // Credentials are stored as sha256 hashes, never as the key itself:
+          // a backup can restore access but cannot leak a working key.
+          keys: saleKeys(state).map((key) => ({
+            id: key.id,
+            label: key.label ?? '',
+            prefix: key.prefix ?? '',
+            hash: key.hash,
+            disabled: Boolean(key.disabled),
+            requests: key.requests ?? 0,
+            promptTokens: key.promptTokens ?? 0,
+            completionTokens: key.completionTokens ?? 0,
+            credits: key.credits ?? null,
+            rpm: key.rpm ?? 0,
+            models: key.models ?? [],
+            quota: key.quota ?? null,
+            spent: key.spent ?? 0,
+            dailyQuota: key.dailyQuota ?? null,
+            dailySpent: key.dailySpent ?? 0,
+            dailyDay: key.dailyDay ?? '',
+            inputPerM: key.inputPerM ?? null,
+            outputPerM: key.outputPerM ?? null,
+            createdAt: key.createdAt ?? '',
+            lastUsedAt: key.lastUsedAt ?? '',
+          })),
+          topups: Array.isArray(state.saleTopups) ? state.saleTopups : [],
+          pricing: salePrice(state),
+          trial: trialCfg(state),
+          ledger: saleLedgerRows(),
+        }
+        const json = JSON.stringify(payload, null, 2)
+        return {
+          ok: true,
+          json,
+          filename: `dsh-local-models-backup-${new Date().toISOString().slice(0, 10)}.json`,
+          keys: payload.keys.length,
+          ledger: payload.ledger.length,
+          bytes: Buffer.byteLength(json),
+        }
+      }
+
       // Billing-period rollover: the spend counter restarts, the balance does not.
       case 'saleKeyReset': {
         const state = load()
