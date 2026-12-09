@@ -1286,7 +1286,7 @@ window.__ModuleLoader__.load({
      * itself needs a live fetch to leave its loading state.
      */
     function MarketRow(props) {
-      const { entry, busy, rate, onDownload, onCancel } = props
+      const { entry, busy, rate, onDownload, onCancel, onRetry } = props
       const progress = entry.progress
       const state = progress?.state
       const total = progress?.total || entry.bytes
@@ -1332,13 +1332,32 @@ window.__ModuleLoader__.load({
             )
           : null,
         state === 'error' && progress?.error
-          ? h('div', { style: { ...css.mono, marginTop: '8px', color: 'var(--dsw-alias-label-error, #dc2626)' } }, progress.error)
+          ? h('div', { style: { ...css.mono, marginTop: '8px', color: 'var(--dsw-alias-label-error, #dc2626)' } },
+              progress.error,
+              progress.attempts?.length
+                ? h('div', { style: { marginTop: '4px', opacity: 0.8 } }, '镜像尝试：' + attemptText(progress.attempts))
+                : null,
+              (progress.mirrors?.length ?? 0) > 1
+                ? h('button', {
+                    style: { ...css.btn(false), marginTop: '6px' },
+                    onClick: () => onRetry(entry.alias, progress.attempts?.length ?? 0),
+                  }, '换个镜像重试')
+                : null,
+            )
           : null,
         state === 'cancelled'
           ? h('div', { style: { ...css.mono, marginTop: '8px' } }, '已取消（再次下载会从断点续传）')
           : null,
       )
     }
+
+    // Mirrors fail in ways that matter: 403 means the mirror blocks this file,
+    // 体积不符 means the CDN answered with an HTML error page behind a 200.
+    // Naming the host turns "下载失败" into a decision the user can make.
+    const attemptText = (list) => (list ?? []).slice(-3).map((a) => {
+      const host = String(a.url ?? '').replace(/^https?:\/\//, '').split('/')[0]
+      return host + ' → ' + a.error
+    }).join('；')
 
     /**     * The marketplace tab: the same catalog install.sh offers, downloaded
      * mirror-first (HF_ENDPOINT → hf-mirror → ModelScope → huggingface).
@@ -1388,10 +1407,10 @@ window.__ModuleLoader__.load({
         return sizeText(bytes / seconds) + '/s'
       }
 
-      const download = (alias) => {
+      const download = (alias, mirror = 0) => {
         setBusy(alias)
         setNotice(null)
-        void call({ op: 'download', alias }).then((r) => {
+        void call({ op: 'download', alias, mirror }).then((r) => {
           setBusy(null)
           if (!r.ok) setNotice({ kind: 'error', text: r.error })
           refresh()
@@ -1448,11 +1467,11 @@ window.__ModuleLoader__.load({
         })
       }
 
-      const downloadFile = (repo, file, bytes) => {
+      const downloadFile = (repo, file, bytes, mirror = 0) => {
         const alias = repo + '/' + file
         setBusy(alias)
         setNotice(null)
-        void call({ op: 'downloadFile', repo, file, bytes }).then((r) => {
+        void call({ op: 'downloadFile', repo, file, bytes, mirror }).then((r) => {
           setBusy(null)
           if (!r.ok) setNotice({ kind: 'error', text: r.error })
           refresh()
@@ -1510,7 +1529,18 @@ window.__ModuleLoader__.load({
               )
             : null,
           job?.state === 'error' && job.error
-            ? h('div', { style: { ...css.mono, marginTop: '6px', color: 'var(--dsw-alias-label-error, #dc2626)' } }, job.error)
+            ? h('div', { style: { ...css.mono, marginTop: '6px', color: 'var(--dsw-alias-label-error, #dc2626)' } },
+                job.error,
+                job.attempts?.length
+                  ? h('div', { style: { marginTop: '4px', opacity: 0.8 } }, '镜像尝试：' + attemptText(job.attempts))
+                  : null,
+                (job.mirrors?.length ?? 0) > 1
+                  ? h('button', {
+                      style: { ...css.btn(false), marginTop: '6px' },
+                      onClick: () => downloadFile(repo, file.file, file.bytes, job.attempts?.length ?? 0),
+                    }, '换个镜像重试')
+                  : null,
+              )
             : null,
         )
       }
@@ -1606,6 +1636,7 @@ window.__ModuleLoader__.load({
             rate: entry.progress?.state === 'running' ? rateText(entry) : null,
             onDownload: download,
             onCancel: cancel,
+            onRetry: download,
           }),
         ),
         noticeBar,

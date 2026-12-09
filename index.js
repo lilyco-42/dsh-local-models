@@ -11,7 +11,7 @@
  */
 
 import { appendFileSync, closeSync, createWriteStream, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
-import { chmod, copyFile, open, readFile, readdir, rename, rm, stat, unlink } from 'node:fs/promises'
+import { chmod, copyFile, open, readFile, readdir, rename, rm, stat, statfs, unlink } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import { Buffer } from 'node:buffer'
 import { freemem, homedir, networkInterfaces, totalmem } from 'node:os'
@@ -237,6 +237,38 @@ function mirrorUrls(repo, file) {
   urls.push(`https://modelscope.cn/models/${repo}/resolve/master/${file}`)
   urls.push(`https://huggingface.co/${repo}/resolve/main/${file}`)
   return [...new Set(urls)]
+}
+
+// A customer whose first mirror is blocked needs a way to say "try the next
+// one" without wiping a half-finished .part. Rotation keeps the attempt order
+// explicit instead of hiding it inside a loop index.
+export function rotateMirrors(urls, start = 0) {
+  const list = Array.isArray(urls) ? urls : []
+  if (list.length < 2) return [...list]
+  const offset = Number.isInteger(start) && start > 0 ? start % list.length : 0
+  return [...list.slice(offset), ...list.slice(0, offset)]
+}
+
+// HF publishes exact sizes, so a 10% margin covers the filesystem's own bookkeeping
+// (and the .part file living beside the final one). Without the margin a download
+// that fits on paper dies at 99% with ENOSPC, which reads like a network failure.
+export function enoughDisk(freeBytes, needBytes) {
+  const need = Number(needBytes) || 0
+  if (need <= 0) return true
+  return Number(freeBytes) >= need * 1.1
+}
+
+export function formatAttempts(attempts, limit = 3) {
+  const rows = (Array.isArray(attempts) ? attempts : []).slice(-limit)
+  return rows.map((a) => `${hostOf(a.url)} → ${a.error}`).join('；')
+}
+
+function hostOf(url) {
+  try {
+    return new URL(url).host
+  } catch {
+    return String(url ?? '')
+  }
 }
 
 /**
@@ -794,6 +826,18 @@ export function diagnoseNextSteps(input = {}) {
   }
   return steps
 }
+
+// Free space where the model will land. A statfs failure must not block the
+// download (some filesystems and older Node builds throw here), so it reports
+// Infinity and lets the write itself decide.
+async function diskFreeBytes(dir) {
+  try {
+    const info = await statfs(dir)
+    return Number(info.bavail) * Number(info.bsize)
+  } catch {
+    return Number.POSITIVE_INFINITY
+  }
+}
 async function readCmdline(pid) {
   try {
     if (process.platform === 'linux') {
@@ -1114,6 +1158,7 @@ export function apply(ctx, config = {}) {
     const target = join(storeDir, name)
     if (existsSync(target)) return { ok: false, error: '这个模型已经下载过了' }
 
+    const mirrors = rotateMirrors(mirrorUrls(entry.repo, entry.file), Number(entry.mirror) || 0)
     const job = {
       alias,
       file: name,
@@ -1122,6 +1167,12 @@ export function apply(ctx, config = {}) {
       state: 'running',
       error: '',
       url: '',
+      mirrors,
+      mirrorIndex: Number(entry.mirror) || 0,
+      // Every failed attempt is kept: "HTTP 403 from hf-mirror.com" tells the
+      // user to pick another mirror, "体积不符" tells them the CDN served HTML.
+      attempts: [],
+      freeMiB: 0,
       controller: new AbortController(),
     }
     downloads.set(alias, job)
@@ -1132,7 +1183,14 @@ export function apply(ctx, config = {}) {
       const part = `${target}.part`
       let lastError = ''
       try {
-        for (const url of mirrorUrls(entry.repo, entry.file)) {
+        const free = await diskFreeBytes(storeDir)
+        job.freeMiB = Math.round(free / 1024 / 1024)
+        if (!enoughDisk(free, entry.bytes)) {
+          job.state = 'error'
+          job.error = `磁盘空间不足：需要约 ${Math.ceil((Number(entry.bytes) * 1.1) / 1024 / 1024)} MiB，可用 ${job.freeMiB} MiB`
+          return
+        }
+        for (const url of job.mirrors) {
           job.url = url
           try {
             await fetchInto(url, part, entry, job)
@@ -1164,6 +1222,8 @@ export function apply(ctx, config = {}) {
               return
             }
             lastError = String(error?.message ?? error)
+            job.attempts.push({ url, error: lastError })
+            job.lastUrl = url
           }
         }
         job.state = 'error'
@@ -1178,10 +1238,10 @@ export function apply(ctx, config = {}) {
   }
 
   /** Download one built-in catalog alias. */
-  const downloadModel = (alias) => {
+  const downloadModel = (alias, mirror = 0) => {
     const entry = CATALOG.find((item) => item.alias === alias)
     if (!entry) return { ok: false, error: `未知模型：${alias}` }
-    return downloadEntry(entry)
+    return downloadEntry({ ...entry, mirror })
   }
 
   /**
@@ -1362,6 +1422,9 @@ export function apply(ctx, config = {}) {
                 total: live.total,
                 error: live.error,
                 url: live.url,
+                attempts: live.attempts ?? [],
+                mirrors: live.mirrors ?? [],
+                freeMiB: live.freeMiB ?? 0,
               }
             : null,
         }
@@ -1375,6 +1438,11 @@ export function apply(ctx, config = {}) {
         total: job.total,
         error: job.error,
         url: job.url,
+        lastUrl: job.lastUrl ?? '',
+        attempts: job.attempts ?? [],
+        mirrors: job.mirrors ?? [],
+        mirrorIndex: job.mirrorIndex ?? 0,
+        freeMiB: job.freeMiB ?? 0,
       })),
     }
   }
@@ -3438,7 +3506,7 @@ const saleInflight = new Map()
         if (typeof args.alias !== 'string' || !args.alias) {
           return { ok: false, error: 'alias required' }
         }
-        return downloadModel(args.alias)
+        return downloadModel(args.alias, Number(args.mirror) || 0)
 
       case 'connect':
         return connectProvider(args)
@@ -3461,6 +3529,7 @@ const saleInflight = new Map()
           repo: args.repo,
           file: args.file,
           bytes: Number(args.bytes) || 0,
+          mirror: Number(args.mirror) || 0,
         })
 
       case 'downloadCancel': {
