@@ -40,15 +40,48 @@ window.__ModuleLoader__.load({
       return `${(bytes / 1024 ** 2).toFixed(0)} MB`
     }
 
+    /** Compact count for download/like totals: 1200 -> 1.2k, 335240 -> 335k. */
+    const compactCount = (value) => {
+      const n = Number(value)
+      if (!Number.isFinite(n) || n <= 0) return '0'
+      if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M'
+      if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'k'
+      return String(n)
+    }
+
     // ---- styles -------------------------------------------------------
 
     const css = {
+      // The host gives a custom panel no scroll container of its own, so this
+      // root owns the height and the tab body below is the scroll area. Without
+      // it the 23-row market list is clipped at the viewport and there is
+      // nothing to drag.
       page: {
         padding: '24px 32px',
         maxWidth: '900px',
+        height: '100%',
+        // When the host renders this panel into an auto-height box, 100% is
+        // auto and nothing would scroll — the cap keeps the body bounded.
+        maxHeight: '100vh',
+        minHeight: 0,
+        boxSizing: 'border-box',
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
         color: 'var(--dsw-alias-label-primary)',
         fontSize: '14px',
         lineHeight: '1.6',
+      },
+      body: {
+        flex: '1 1 auto',
+        minHeight: 0,
+        maxHeight: 'calc(100vh - 220px)',
+        overflowY: 'auto',
+        overflowX: 'hidden',
+        // Room for the scrollbar so rows do not shift under it.
+        paddingRight: '6px',
+        // Keep the last row off the panel edge when scrolled to the bottom.
+        paddingBottom: '8px',
       },
       title: { fontSize: '20px', fontWeight: 600, marginBottom: '4px' },
       subtitle: {
@@ -114,6 +147,31 @@ window.__ModuleLoader__.load({
         fontSize: '12px',
         color: 'var(--dsw-alias-label-caption)',
       },
+      track: {
+        height: '6px',
+        borderRadius: '3px',
+        background: 'var(--dsw-alias-border-secondary, rgba(128,128,128,.25))',
+        overflow: 'hidden',
+        marginTop: '10px',
+      },
+      fill: {
+        height: '100%',
+        background: 'var(--dsw-alias-accent-fill, #3b82f6)',
+        transition: 'width 240ms linear',
+      },
+      badge: (tone) => ({
+        display: 'inline-flex',
+        alignItems: 'center',
+        height: '22px',
+        padding: '0 8px',
+        borderRadius: '6px',
+        fontSize: '12px',
+        fontFamily: 'inherit',
+        whiteSpace: 'nowrap',
+        color: tone === 'error'
+          ? 'var(--dsw-alias-label-error, #dc2626)'
+          : 'var(--dsw-alias-label-caption)',
+      }),
       // Popover cell: label left, value right, chevron at the end — the same
       // shape the host uses for 模型 and 推理等级.
       tierChip: {
@@ -1048,12 +1106,335 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** The marketplace tab — intentionally a placeholder for now. */
+    /**
+     * One catalog row. Split out of MarketTab so the three states (running,
+     * downloaded, idle) can be rendered and checked on their own — the tab
+     * itself needs a live fetch to leave its loading state.
+     */
+    function MarketRow(props) {
+      const { entry, busy, rate, onDownload, onCancel } = props
+      const progress = entry.progress
+      const state = progress?.state
+      const total = progress?.total || entry.bytes
+      const received = progress?.received ?? 0
+      const percent = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 0
+
+      let action
+      if (state === 'running') {
+        action = h('button', { style: css.btn(false), onClick: () => onCancel(entry.alias) }, '取消')
+      } else if (entry.registered) {
+        action = h('span', { style: css.badge('muted') }, '已在列表')
+      } else if (entry.downloaded) {
+        action = h('span', { style: css.badge('muted') }, '已下载 · 未登记')
+      } else {
+        action = h('button', {
+          style: css.btn(true),
+          disabled: busy,
+          onClick: () => onDownload(entry.alias),
+        }, busy ? '提交中…' : '下载')
+      }
+
+      return h('div', { style: css.card },
+        h('div', { style: css.row },
+          h('div', { style: { minWidth: 0 } },
+            h('div', { style: { fontWeight: 500 } }, entry.alias),
+            h('div', { style: css.mono }, entry.repo + ' · ' + entry.file),
+            h('div', { style: { ...css.mono, marginTop: '2px' } },
+              (sizeText(entry.bytes) ?? '—')
+              // The catalog note often repeats the size ("2.3 GB · 推荐起步");
+              // the byte count above is authoritative, so strip the duplicate.
+              + (entry.note.replace(/^\s*[\d.]+\s*(GB|MB)\s*·?\s*/i, '').trim() || '')),
+          ),
+          action,
+        ),
+        state === 'running'
+          ? h('div', null,
+              h('div', { style: css.track }, h('div', { style: { ...css.fill, width: percent + '%' } })),
+              h('div', { style: { ...css.mono, marginTop: '6px' } },
+                (sizeText(received) ?? '0 MB') + ' / ' + (sizeText(total) ?? '—')
+                + ' · ' + percent + '%'
+                + (rate ? ' · ' + rate : '')
+                + (progress?.url ? ' · ' + progress.url.replace(/^https?:\/\//, '').slice(0, 40) : '')),
+            )
+          : null,
+        state === 'error' && progress?.error
+          ? h('div', { style: { ...css.mono, marginTop: '8px', color: 'var(--dsw-alias-label-error, #dc2626)' } }, progress.error)
+          : null,
+        state === 'cancelled'
+          ? h('div', { style: { ...css.mono, marginTop: '8px' } }, '已取消（再次下载会从断点续传）')
+          : null,
+      )
+    }
+
+    /**     * The marketplace tab: the same catalog install.sh offers, downloaded
+     * mirror-first (HF_ENDPOINT → hf-mirror → ModelScope → huggingface).
+     *
+     * The host starts the transfer and returns immediately; this tab polls
+     * `catalog` for progress so a 2.5 GB download never pins a request (or a
+     * disabled button) open.
+     */
     function MarketTab() {
-      return h('div', { style: css.empty },
-        h('div', { style: { marginBottom: '8px', fontWeight: 500 } }, '模型市场'),
-        h('div', null, '从镜像站检索并下载 GGUF 模型。'),
-        h('div', { style: { ...css.mono, marginTop: '12px' } }, '计划中 — 核心链路完成后接入'),
+      const [view, setView] = React.useState(null)
+      const [busy, setBusy] = React.useState(null)
+      const [notice, setNotice] = React.useState(null)
+      // alias -> { at, bytes }: the rate needs a previous sample, not a clock.
+      const samples = React.useRef(new Map())
+
+      const refresh = React.useCallback(() => {
+        void call({ op: 'catalog' }).then((r) => {
+          if (r.ok) setView(r)
+        })
+      }, [])
+
+      React.useEffect(() => {
+        refresh()
+      }, [refresh])
+
+      const entries = view?.entries ?? []
+      const jobs = view?.jobs ?? []
+      const running = entries.some((e) => e.progress?.state === 'running')
+        || jobs.some((job) => job.state === 'running')
+
+      React.useEffect(() => {
+        if (!running) return undefined
+        const timer = setInterval(refresh, 1500)
+        return () => clearInterval(timer)
+      }, [running, refresh])
+
+      /** Bytes per second for one running download, from the last two samples. */
+      const rateText = (entry) => {
+        const now = Date.now()
+        const previous = samples.current.get(entry.alias)
+        const received = entry.progress?.received ?? 0
+        samples.current.set(entry.alias, { at: now, bytes: received })
+        if (!previous) return null
+        const seconds = (now - previous.at) / 1000
+        const bytes = received - previous.bytes
+        if (seconds <= 0 || bytes <= 0) return null
+        return sizeText(bytes / seconds) + '/s'
+      }
+
+      const download = (alias) => {
+        setBusy(alias)
+        setNotice(null)
+        void call({ op: 'download', alias }).then((r) => {
+          setBusy(null)
+          if (!r.ok) setNotice({ kind: 'error', text: r.error })
+          refresh()
+        })
+      }
+
+      const cancel = (alias) => {
+        samples.current.delete(alias)
+        void call({ op: 'downloadCancel', alias }).then(() => refresh())
+      }
+
+      // ---- Hugging Face search: any GGUF repo, not just the built-in table --
+      const [query, setQuery] = React.useState('')
+      const [sort, setSort] = React.useState('downloads')
+      const [searching, setSearching] = React.useState(false)
+      const [results, setResults] = React.useState(null)
+      const [searchError, setSearchError] = React.useState(null)
+      const [openRepo, setOpenRepo] = React.useState(null)
+      const [files, setFiles] = React.useState(null)
+
+      const jobOf = (alias) => jobs.find((job) => job.alias === alias)
+
+      const runSearch = (text) => {
+        const value = String(text ?? query).trim()
+        setSearching(true)
+        setSearchError(null)
+        setOpenRepo(null)
+        setFiles(null)
+        void call({ op: 'hfSearch', query: value, sort, limit: 20 }).then((r) => {
+          setSearching(false)
+          if (!r.ok) {
+            setSearchError(r.error)
+            setResults([])
+            return
+          }
+          setResults(r.results ?? [])
+        })
+      }
+
+      const toggleRepo = (repo) => {
+        if (openRepo === repo) {
+          setOpenRepo(null)
+          setFiles(null)
+          return
+        }
+        setOpenRepo(repo)
+        setFiles({ loading: true, list: [] })
+        void call({ op: 'hfFiles', repo }).then((r) => {
+          if (!r.ok) {
+            setFiles({ error: r.error, list: [] })
+            return
+          }
+          setFiles(r)
+        })
+      }
+
+      const downloadFile = (repo, file, bytes) => {
+        const alias = repo + '/' + file
+        setBusy(alias)
+        setNotice(null)
+        void call({ op: 'downloadFile', repo, file, bytes }).then((r) => {
+          setBusy(null)
+          if (!r.ok) setNotice({ kind: 'error', text: r.error })
+          refresh()
+        })
+      }
+
+      const noticeBar = notice
+        ? h('div', {
+            style: {
+              marginTop: '12px',
+              fontSize: '13px',
+              color: notice.kind === 'error'
+                ? 'var(--dsw-alias-label-error, #dc2626)'
+                : 'var(--dsw-alias-label-caption)',
+            },
+          }, notice.text)
+        : null
+
+      /** One file inside an expanded repository, with its own progress. */
+      const fileRow = (repo, file, job) => {
+        const alias = repo + '/' + file.file
+        const isRunning = job?.state === 'running'
+        const total = job?.total || file.bytes
+        const received = job?.received ?? 0
+        const percent = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 0
+        const rate = isRunning ? rateText({ alias, progress: job }) : null
+        return h('div', {
+          key: file.file,
+          style: {
+            paddingTop: '8px',
+            marginTop: '8px',
+            borderTop: '1px solid var(--dsw-alias-border-secondary, rgba(128,128,128,.15))',
+          },
+        },
+          h('div', { style: css.row },
+            h('div', { style: { minWidth: 0 } },
+              h('div', { style: css.mono }, file.file),
+              h('div', { style: css.mono }, sizeText(file.bytes) ?? '体积未知'),
+            ),
+            isRunning
+              ? h('button', { style: css.btn(false), onClick: () => cancel(alias) }, '取消')
+              : h('button', {
+                  style: css.btn(true),
+                  disabled: busy === alias,
+                  onClick: () => downloadFile(repo, file.file, file.bytes),
+                }, busy === alias ? '提交中…' : '下载'),
+          ),
+          isRunning
+            ? h('div', null,
+                h('div', { style: css.track }, h('div', { style: { ...css.fill, width: percent + '%' } })),
+                h('div', { style: { ...css.mono, marginTop: '6px' } },
+                  (sizeText(received) ?? '0 MB') + ' / ' + (sizeText(total) ?? '—')
+                  + ' · ' + percent + '%'
+                  + (rate ? ' · ' + rate : '')),
+              )
+            : null,
+          job?.state === 'error' && job.error
+            ? h('div', { style: { ...css.mono, marginTop: '6px', color: 'var(--dsw-alias-label-error, #dc2626)' } }, job.error)
+            : null,
+        )
+      }
+
+      if (!view) {
+        return h('div', { style: css.empty }, '正在读取模型目录…')
+      }
+
+      return h('div', null,
+        h('div', { style: { ...css.mono, marginBottom: '12px' } },
+          '下载到 ' + view.modelsDir,
+          h('br'),
+          '镜像顺序：' + view.mirrors.map((url) => {
+            try { return new URL(url).host } catch { return url }
+          }).join(' → '),
+        ),
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '8px' } },
+          h('input', {
+            value: query,
+            placeholder: '搜索 Hugging Face 上的 GGUF 仓库，例如 qwen3 coder 14b',
+            onChange: (event) => setQuery(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key === 'Enter') runSearch(event.currentTarget.value)
+            },
+            style: {
+              ...css.tierInput, width: 'auto', height: '32px', flex: '1 1 auto', fontSize: '13px',
+            },
+          }),
+          h('select', {
+            value: sort,
+            onChange: (event) => setSort(event.target.value),
+            style: { ...css.tierInput, width: 'auto', height: '32px', fontSize: '13px' },
+          },
+            h('option', { value: 'downloads' }, '下载最多'),
+            h('option', { value: 'likes' }, '点赞最多'),
+            h('option', { value: 'lastModified' }, '最近更新'),
+          ),
+          h('button', {
+            style: css.btn(true),
+            disabled: searching,
+            onClick: () => runSearch(),
+          }, searching ? '搜索中…' : '搜索'),
+        ),
+        searchError
+          ? h('div', {
+              style: { ...css.mono, color: 'var(--dsw-alias-label-error, #dc2626)', marginBottom: '12px' },
+            }, searchError)
+          : null,
+        results === null
+          ? h('div', { style: { ...css.mono, marginBottom: '20px' } },
+              '可以展开仓库看全部 .gguf 文件，挑一个量化版本单独下载。')
+          : results.length === 0
+            ? h('div', { style: { ...css.mono, marginBottom: '20px' } }, '没有匹配的 GGUF 仓库。')
+            : h('div', { style: { marginBottom: '20px' } },
+                ...results.map((item) => {
+                  const open = openRepo === item.repo
+                  const list = open ? (files?.files ?? []) : []
+                  return h('div', { key: item.repo, style: css.card },
+                    h('button', {
+                      style: {
+                        ...css.row, background: 'transparent', border: 'none', padding: 0,
+                        width: '100%', cursor: 'pointer', color: 'inherit', fontFamily: 'inherit',
+                        textAlign: 'left',
+                      },
+                      onClick: () => toggleRepo(item.repo),
+                    },
+                      h('div', { style: { minWidth: 0 } },
+                        h('div', { style: { fontWeight: 500 } }, item.repo),
+                        h('div', { style: css.mono },
+                          '↓ ' + compactCount(item.downloads) + ' · ♥ ' + compactCount(item.likes)
+                          + (item.pipeline ? ' · ' + item.pipeline : '')),
+                      ),
+                      h('span', { style: css.mono }, open ? '▾' : '▸'),
+                    ),
+                    open
+                      ? files?.loading
+                        ? h('div', { style: { ...css.mono, marginTop: '10px' } }, '正在读取文件…')
+                        : files?.error
+                          ? h('div', { style: { ...css.mono, marginTop: '10px', color: 'var(--dsw-alias-label-error, #dc2626)' } }, files.error)
+                          : list.length === 0
+                            ? h('div', { style: { ...css.mono, marginTop: '10px' } }, '这个仓库里没有 .gguf 文件')
+                            : h('div', null, ...list.map((file) => fileRow(item.repo, file, jobOf(item.repo + '/' + file.file))))
+                      : null,
+                  )
+                }),
+              ),
+        h('div', { style: { ...css.mono, marginBottom: '8px', marginTop: '4px' } }, '内置目录（离线可选）'),
+        ...entries.map((entry) =>
+          h(MarketRow, {
+            key: entry.alias,
+            entry,
+            busy: busy === entry.alias,
+            rate: entry.progress?.state === 'running' ? rateText(entry) : null,
+            onDownload: download,
+            onCancel: cancel,
+          }),
+        ),
+        noticeBar,
       )
     }
 
@@ -1062,7 +1443,7 @@ window.__ModuleLoader__.load({
       const [tab, setTab] = React.useState('installed')
       return h('div', { style: css.page },
         h('div', { style: css.title }, '本地模型'),
-        h('div', { style: css.subtitle }, '管理本地模型：添加、选择、启动。'),
+        h('div', { style: css.subtitle }, '管理本地模型：在市场里下载，或用「添加」选一个已有文件。'),
         h('div', { style: css.tabs },
           h('button', {
             style: css.tab(tab === 'installed'),
@@ -1073,7 +1454,9 @@ window.__ModuleLoader__.load({
             onClick: () => setTab('market'),
           }, '市场'),
         ),
-        tab === 'installed' ? h(InstalledTab) : h(MarketTab),
+        h('div', { style: css.body },
+          tab === 'installed' ? h(InstalledTab) : h(MarketTab),
+        ),
       )
     }
 
