@@ -1653,6 +1653,8 @@ window.__ModuleLoader__.load({
       const [rpm, setRpm] = React.useState('')
       const [quota, setQuota] = React.useState('')
       const [daily, setDaily] = React.useState('')
+      // Cap on requests this key may hold open at once (0 = no cap).
+      const [concurrent, setConcurrent] = React.useState('')
       const [invite, setInvite] = React.useState(null)
       // A statement is a file the seller hands over, not a screen they read.
       const [statement, setStatement] = React.useState(null)
@@ -1722,7 +1724,8 @@ window.__ModuleLoader__.load({
         const periodQuota = quota.trim() === '' ? null : Number(quota)
         // Spend cap per day: the plugin rolls it over itself at local midnight.
         const dayQuota = daily.trim() === '' ? null : Number(daily)
-        void call({ op: 'saleKeyCreate', label, credits: balanceCap, rpm: limit, quota: periodQuota, dailyQuota: dayQuota }).then((r) => {
+        const inFlight = concurrent.trim() === '' ? 0 : Number(concurrent)
+        void call({ op: 'saleKeyCreate', label, credits: balanceCap, rpm: limit, quota: periodQuota, dailyQuota: dayQuota, concurrency: inFlight }).then((r) => {
           setBusy(false)
           if (!r.ok) return setNotice(r.error ?? '创建失败')
           setSale(r.sale)
@@ -1732,6 +1735,7 @@ window.__ModuleLoader__.load({
           setRpm('')
           setQuota('')
           setDaily('')
+          setConcurrent('')
         })
       }
 
@@ -1889,6 +1893,8 @@ window.__ModuleLoader__.load({
           h('div', { style: css.mono }, `${entry.prefix}… · ${tokenText(entry)} · 余额 ${money(entry.credits)}`),
           h('div', { style: css.mono }, [
             entry.rpm ? `限 ${entry.rpm} 次/分` : '不限速',
+            // Live count first: seeing 2/2 explains a 429 without a log dive.
+            entry.concurrency ? ` · 并发 ${entry.inflight ?? 0}/${entry.concurrency}` : entry.inflight ? ` · 在途 ${entry.inflight}` : '',
             ` · 上次 ${Number(entry.lastCost ?? 0).toFixed(6)} 积分`,
             entry.lastCost && entry.credits != null
               ? ` · 约还能跑 ${Math.floor(Number(entry.credits) / Math.max(entry.lastCost, 1e-9))} 次`
@@ -2025,6 +2031,12 @@ window.__ModuleLoader__.load({
             placeholder: '日额度，空=不限',
             onChange: (event) => setDaily(event.target.value),
             style: { ...css.tierInput, width: '120px' },
+          }),
+          h('input', {
+            value: concurrent,
+            placeholder: '并发，空=不限',
+            onChange: (event) => setConcurrent(event.target.value),
+            style: { ...css.tierInput, width: '110px' },
           }),
           h('button', { style: css.btn(false), disabled: busy, onClick: create }, '新建密钥'),
         ),

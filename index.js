@@ -89,6 +89,17 @@ export const saleDailyReached = (entry, day) => {
   return Number(entry.dailySpent ?? 0) >= Number(entry.dailyQuota)
 }
 
+/**
+ * Whether a key has used up its in-flight slots. A local llama-server serves
+ * one request at a time, so a second batch job on the same key only queues
+ * behind the first and slows everyone — reject it instead of pretending.
+ */
+export const saleConcurrencyBlocked = (inflight, limit) => {
+  const cap = Number(limit ?? 0)
+  if (!Number.isFinite(cap) || cap <= 0) return false
+  return Number(inflight ?? 0) >= cap
+}
+
 /** The rotated ledger files older than the retention window, oldest last. */
 export const ledgerSegmentsToDelete = (names, keep = 12) =>
   names
@@ -1874,6 +1885,9 @@ export function apply(ctx, config = {}) {
     dailySpent: Number(entry.dailySpent ?? 0),
     dailyDay: entry.dailyDay ?? null,
     rpm: entry.rpm ?? 0,
+    // 0 = unlimited; otherwise how many requests this key may hold open.
+    concurrency: entry.concurrency ?? 0,
+    inflight: saleInflight.get(entry.hash) ?? 0,
     inputPerM: entry.inputPerM ?? null,
     outputPerM: entry.outputPerM ?? null,
     lastCost: entry.lastCost ?? 0,
@@ -1913,6 +1927,8 @@ export function apply(ctx, config = {}) {
       dailySpent: 0,
       dailyDay: saleDayKey(),
       rpm: Math.floor(positive(fields.rpm) ?? 0),
+      // 0 = let the customer hold as many requests open as they like.
+      concurrency: Math.floor(positive(fields.concurrency) ?? 0),
       inputPerM: num(fields.inputPerM),
       outputPerM: num(fields.outputPerM),
     }
@@ -1965,6 +1981,10 @@ export function apply(ctx, config = {}) {
   }
 
   const saleHits = new Map()
+// Requests currently streaming per key. A local llama-server serves one
+// request at a time, so without a per-key cap one client's batch job starves
+// every other customer while their prompts sit in the queue.
+const saleInflight = new Map()
 
   /** One JSON line per served call: the invoice trail the counts cannot give. */
   const saleLedgerPath = () => join(storeDir, 'sale-ledger.jsonl')
@@ -2187,6 +2207,22 @@ export function apply(ctx, config = {}) {
         saleHits.set(digest, hits)
       }
       rate = { limit: rpm, remaining: Math.max(0, rpm - hits.length), resetMs }
+    }
+
+    // In-flight cap: a second batch job on the same key is rejected here so
+    // the first one is not slowed down for everyone behind it. Counted after
+    // the rpm window, which is the cheaper rejection.
+    const concurrency = Number(entry.concurrency ?? 0)
+    if (!soft && saleConcurrencyBlocked(saleInflight.get(digest) ?? 0, concurrency)) {
+      return {
+        error: {
+          status: 429,
+          code: 'too_many_inflight',
+          message: '这个密钥已有 ' + concurrency + ' 个请求在处理中，请等其中一个结束再发',
+          retryAfter: 5,
+        },
+        rate: { limit: rpm, remaining: 0, resetMs: 5000 },
+      }
     }
 
     // A new local day resets the daily counter before anything reads it, and
@@ -2428,6 +2464,19 @@ export function apply(ctx, config = {}) {
     saleRateHeaders(res, auth.rate)
     if (auth.error) return saleError(res, auth.error)
 
+    // Hold one slot for the whole life of the response. 'close' fires for a
+    // finished body and for a hung-up client alike, so the slot cannot leak —
+    // unlike a decrement in the settle path, which an abort could skip.
+    if (!meRoute && !catalogRoute && !statementRoute) {
+      const digest = auth.digest
+      saleInflight.set(digest, (saleInflight.get(digest) ?? 0) + 1)
+      res.on('close', () => {
+        const left = (saleInflight.get(digest) ?? 1) - 1
+        if (left > 0) saleInflight.set(digest, left)
+        else saleInflight.delete(digest)
+      })
+    }
+
     if (meRoute) {
       const view = saleView(auth.entry)
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache' })
@@ -2437,6 +2486,8 @@ export function apply(ctx, config = {}) {
         label: view.label,
         credits: view.credits,
         rpm: view.rpm,
+        concurrency: view.concurrency,
+        inflight: view.inflight,
         requests: view.requests,
         prompt_tokens: view.promptTokens,
         completion_tokens: view.completionTokens,

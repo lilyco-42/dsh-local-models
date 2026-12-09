@@ -332,3 +332,11 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 流水受 `saleLedgerRows` 的 8 MB 预算限制，备份的是最近约 4 万条；要完整历史就拿走 `sale-ledger*.jsonl` 原件。文档里写清楚，别让人以为备份等于全量。
 - 没有「一键还原」：写回 `models.json` 会覆盖正在跑的密钥状态，宁可让卖家手动挑字段，也不给一个误点就清零余额的按钮。
 - 实测 `backup-e2e.mjs`：`BACKUP true … keys=1 ledger=1 bytes=1558`、`KEY sk-iGiIvz9 64 9.999951 1`、`TOPUPS 1 支付宝 0.6 元 6`、`LEDGER_ROW` 字段齐全。
+
+### 并发上限：别让一个客户堵住所有人
+
+- 密钥字段 `concurrency`（0/未设 = 不限）。`saleConcurrencyBlocked(inflight, limit)` 是导出的纯函数，单测 4 条。
+- 判定在 `saleAuthorize` 里、rpm 之后、额度与余额之前：拒绝成本为零，且比余额检查更早短路。返回 429 `too_many_inflight` + `retry-after: 5`。
+- 槽位在 `saleHandler` 里 `res.on('close')` 释放——正常结束和中途挂断都会触发，所以不会漏记；不能在结算路径里减，挂断时结算可能被跳过。
+- `saleView` 暴露 `concurrency` 与实时 `inflight`，`/v1/me` 同样返回；面板密钥行显示「并发 1/1」或在途数，看到 429 时不用翻日志。
+- 实测 `concurrency-e2e.mjs`（fake-slow-server 每个请求 1200ms）：`PARALLEL 200 429 too_many_inflight`、`AFTER_RELEASE 200`、`AFTER_ABORT 200`（挂断后槽位回到 0）、`ME 1 0 1`。
