@@ -340,3 +340,11 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 槽位在 `saleHandler` 里 `res.on('close')` 释放——正常结束和中途挂断都会触发，所以不会漏记；不能在结算路径里减，挂断时结算可能被跳过。
 - `saleView` 暴露 `concurrency` 与实时 `inflight`，`/v1/me` 同样返回；面板密钥行显示「并发 1/1」或在途数，看到 429 时不用翻日志。
 - 实测 `concurrency-e2e.mjs`（fake-slow-server 每个请求 1200ms）：`PARALLEL 200 429 too_many_inflight`、`AFTER_RELEASE 200`、`AFTER_ABORT 200`（挂断后槽位回到 0）、`ME 1 0 1`。
+
+### 落地页：客户看完就能动手
+
+- `GET /` 返回 `saleLanding(state)`：Base URL、curl 示例、在售模型表（新增「输入 / 输出 积分每百万 token」列）、余额与自助服务（`/v1/me`、`/v1/statement`、`/account` 链接）、服务说明、错误码表。
+- 服务说明点明三件客户一定会踩到的事：模型串行只服务一个请求、密钥可能有并发上限（429 `too_many_inflight` + `retry-after`）、中途挂断不计费。
+- 错误码表覆盖 401/402/403/404/413/429/504 全部 code，客户据此能自己判断「是没钱、被限流，还是模型没起」。
+- 实测 `landing-e2e.mjs`：`LANDING +服务说明 +错误码 +too_many_inflight +x-lain42-credits +断开连接不计费 +/account +输入 / 输出`、`PRICE_CELL true`、`ACCOUNT true true`。
+- 预览图：工作区 `lyco开发/landing-preview.png`（ego-browser 全页截图）。

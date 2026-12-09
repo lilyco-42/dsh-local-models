@@ -2621,7 +2621,7 @@ const saleInflight = new Map()
     const price = salePrice(state)
     const base = (state.salePublicUrl || cfg.salePublicUrl || saleAddresses()[0] || '').replace(/\/v1$/, '')
     const rows = state.models
-      .map((m) => `<tr><td><code>local/${esc(m.id)}</code></td><td>${esc(m.name)}</td><td>${running.has(m.id) ? '在跑' : '已停止'}</td></tr>`)
+      .map((m) => `<tr><td><code>local/${esc(m.id)}</code></td><td>${esc(m.name)}</td><td>${running.has(m.id) ? '在跑' : '已停止'}</td><td>${esc(price.input)} / ${esc(price.output)}</td></tr>`)
       .join('')
     return [
       '<!doctype html><meta charset="utf-8"><title>Lain42 本地模型 API</title>',
@@ -2634,12 +2634,32 @@ const saleInflight = new Map()
       '<pre>curl ' + esc(base) + '/v1/chat/completions \\',
       '  -H "Authorization: Bearer sk-..." -H "content-type: application/json" \\',
       '  -d \'{"model":"local/MODEL","messages":[{"role":"user","content":"你好"}]}\'</pre>',
-      '<h2>在售模型</h2><table><tr><th>id</th><th>名称</th><th>状态</th></tr>' + rows + '</table>',
+      '<h2>在售模型</h2><table><tr><th>id</th><th>名称</th><th>状态</th><th>输入 / 输出（积分每百万 token）</th></tr>' + rows + '</table>',
       trial.enabled
         ? `<h2>免费试用</h2><p>每把密钥送 ${esc(trial.credits)} 积分，日上限 ${esc(trial.dailyQuota)}，${esc(trial.rpm)} 次/分。</p>`
           + `<pre>curl -X POST ${esc(base)}/v1/trial -H 'content-type: application/json' -d '{"email":"you@example.com"}'</pre>`
         : '',
-      '<p>余额与额度：<code>GET /v1/me</code>，带同一把密钥。</p>',
+      '<h2>余额与自助服务</h2>',
+      `<p>带同一把密钥调用 <code>GET /v1/me</code> 可查余额、额度、累计用量和这把密钥的价格；<code>GET /v1/statement</code> 返回 Markdown 对账单。不想写代码就打开 <a href="/account">/account</a>，粘一下密钥即可。</p>`,
+      '<h2>服务说明</h2>',
+      '<ul>',
+      '  <li>模型跑在本机显卡上，同一时刻只处理一个请求：多出来的请求在模型侧排队，不会丢。</li>',
+      '  <li>卖家可以给每把密钥设并发上限，超出的请求立刻返回 <code>429 too_many_inflight</code>（带 <code>retry-after</code>），这样别人的对话不会被你的批处理堵住。</li>',
+      '  <li>流式与非流式都支持；非流式响应头 <code>x-lain42-credits</code> 是本次花费、<code>x-lain42-balance</code> 是剩余额度。</li>',
+      '  <li>中途断开连接不计费：已经吐出的 token 才计价，没人看的回答不烧钱。</li>',
+      '  <li>不计量（没设余额）的密钥不扣费；本分钟剩余次数在 <code>x-ratelimit-*</code> 响应头里。</li>',
+      '</ul>',
+      '<h2>错误码</h2>',
+      '<table><tr><th>code</th><th>HTTP</th><th>含义</th></tr>' +
+        '<tr><td><code>missing_key</code> / <code>invalid_key</code></td><td>401</td><td>没带密钥，或密钥已停用</td></tr>' +
+        '<tr><td><code>insufficient_credits</code></td><td>402</td><td>余额用完，需要充值</td></tr>' +
+        '<tr><td><code>model_not_allowed</code></td><td>403</td><td>这把密钥不能调用该模型</td></tr>' +
+        '<tr><td><code>quota_exhausted</code> / <code>daily_quota_exhausted</code></td><td>403</td><td>周期或今日额度用完</td></tr>' +
+        '<tr><td><code>model_not_found</code></td><td>404</td><td>模型不存在或没在跑</td></tr>' +
+        '<tr><td><code>too_large</code></td><td>413</td><td>请求体超过卖家设定的上限</td></tr>' +
+        '<tr><td><code>rate_limited</code> / <code>too_many_inflight</code></td><td>429</td><td>超出每分钟次数或在途请求上限</td></tr>' +
+        '<tr><td><code>upstream_timeout</code></td><td>504</td><td>模型在超时时间内没有回应</td></tr>' +
+      '</table>',
     ].join('\n')
   }
 
