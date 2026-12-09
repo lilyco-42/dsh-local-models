@@ -1855,6 +1855,9 @@ export function apply(ctx, config = {}) {
         credits: cost,
         balance: entry.credits ?? null,
         stream: Boolean(meta.stream),
+        // True when the customer hung up mid-stream: they were billed for the
+        // tokens that actually reached them, not for the whole answer.
+        aborted: Boolean(meta.aborted),
       })
       // Never throttle a charge: a skipped write would silently refund the call
       // and leave the counters one behind the ledger.
@@ -1935,7 +1938,7 @@ export function apply(ctx, config = {}) {
   const saleError = (res, failure) => saleSend(res, failure.status, { error: { type: 'invalid_request_error', code: failure.code, message: failure.message } })
 
   /** Count what a finished response cost, from its usage block or by estimate. */
-  const saleSettle = (digest, requestBody, captured, stream = false) => {
+  const saleSettle = (digest, requestBody, captured, stream = false, extra = {}) => {
     let model = ''
     try {
       model = String(JSON.parse(requestBody)?.model ?? '')
@@ -1958,7 +1961,7 @@ export function apply(ctx, config = {}) {
       promptTokens = estimateTokens(requestBody)
       completionTokens = estimateTokens(captured)
     }
-    return saleCharge(digest, promptTokens, completionTokens, { model, stream })
+    return saleCharge(digest, promptTokens, completionTokens, { model, stream, aborted: Boolean(extra.aborted) })
   }
 
   const saleForward = (req, res, url, auth, requestBody, target) => {
@@ -1976,26 +1979,66 @@ export function apply(ctx, config = {}) {
         if (streaming) {
           res.writeHead(up.statusCode ?? 502, { 'content-type': type, 'cache-control': 'no-cache' })
           let captured = ''
+          let settled = false
+          let aborted = false
+          const settleOnce = () => {
+            if (settled) return
+            settled = true
+            if ((up.statusCode ?? 500) < 400) saleSettle(auth.digest, requestBody, captured, true, { aborted })
+          }
+          // A customer who hangs up does not stop the model by itself: without
+          // this the GPU keeps generating and the key is charged for an answer
+          // nobody received. Abort upstream and bill only what was delivered.
+          const hangUp = () => {
+            if (res.writableEnded) return
+            aborted = true
+            up.destroy()
+            settleOnce()
+          }
+          res.on('close', hangUp)
+          req.on('aborted', hangUp)
+          if (res.destroyed) hangUp()
           up.on('data', (chunk) => {
             if (captured.length < 512 * 1024) captured += chunk.toString('utf8')
-            res.write(chunk)
+            if (!res.writableEnded) res.write(chunk)
           })
           up.on('end', () => {
-            res.end()
-            if ((up.statusCode ?? 500) < 400) saleSettle(auth.digest, requestBody, captured, true)
+            if (!res.writableEnded) res.end()
+            settleOnce()
           })
-          up.on('error', () => res.end())
+          up.on('error', () => {
+            if (!res.writableEnded) res.end()
+            settleOnce()
+          })
           return
         }
 
         // Buffered, so the response can state what it cost and the balance left.
         const chunks = []
         let size = 0
+        let gone = false
+        // Both signals matter: 'close' covers a socket that went away, while
+        // 'aborted' catches a request torn down mid-flight.
+        const drop = () => {
+          if (res.writableEnded) return
+          gone = true
+          up.destroy()
+        }
+        res.on('close', drop)
+        req.on('aborted', drop)
+        // A hangup can arrive before this point (a slow body read is enough) and
+        // a missed event never fires again, so look at the response socket too.
+        // Only `res`: an incoming request marks itself destroyed once its body is
+        // consumed, and treating that as a hangup would drop every normal call.
+        if (res.destroyed) drop()
         up.on('data', (chunk) => {
           size += chunk.length
           if (size <= 16 * 1024 * 1024) chunks.push(chunk)
         })
         up.on('end', () => {
+          // Nobody is listening any more: the answer was never delivered, so it
+          // is not billed. Settling would charge for a body that was dropped.
+          if (gone) return
           const body = Buffer.concat(chunks)
           // A rejected call was not a served one: only 2xx counts as usage.
           const billed = (up.statusCode ?? 500) < 400
@@ -2007,6 +2050,7 @@ export function apply(ctx, config = {}) {
           res.end(body)
         })
         up.on('error', () => {
+          if (gone || res.writableEnded) return
           if (!res.headersSent) saleSend(res, 502, { error: { type: 'api_error', code: 'upstream_failed', message: '转发中断' } })
           else res.end()
         })

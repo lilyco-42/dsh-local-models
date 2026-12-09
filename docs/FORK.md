@@ -188,6 +188,15 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 面板：模型列表为空时，「添加本地模型」下面多一个「一键试用（自动装运行时 + 下载 Qwen3-0.6B + 启动）」，运行中显示阶段与字节；失败显示宿主原话。
 - 实测（AMD 780M / Vulkan / 临时 DSH_HOME）：`status.provider.ok = true` → quickstart 下载 396,705,472 字节 → `stage=done「完成：模型已启动并接入模型选择器」` → `running[0].port=8500` → `/health {"status":"ok"}` → provider 只有一条 `local-m-b906275f-…`。把假 ctx 的配置编辑器换成没有 `llm-pi-ai` 行的版本后：`provider = {ok:false, error:"宿主里没有 llm-pi-ai 配置行…"}`、`providerIssues = {"m_b906275f-…":"找不到 llm-pi-ai 配置行，无法自动注册"}`。
 - 教训：后台任务的「完成」必须定义成调用方能依赖的状态（文件在盘上**且**已登记），否则任何 watcher 都会和它抢同一个写入。
+### 客户挂断：别让 GPU 为一个没人看的回答烧钱
+
+- 客户断开时 Node 只会在 `res` 上发 `close`，模型进程完全不知道——它会继续把 4000 个 token 生成完，密钥照扣。这不是理论问题：一次误杀的 `curl` 就够。
+- 现在 `res.on('close')` + `req.on('aborted')` 都挂上 `drop()`：立刻 `up.destroy()` 掐断上游，并按**已经发出去的字节**结算。
+- 流式与非流式处理不同，因为信任模型不同：流式的 token 是一点点送出去的，按已送达部分计费；响应式（buffered）一个字节都还没给客户，整单不计费、不写流水。
+- 有个容易踩的坑：事件可能在你挂监听**之前**就发生过（body 读得慢就够），错过了不会再响。所以挂完监听还要看 `res.destroyed`。但**不能**看 `req.destroyed`——入站请求读完 body 后自己就是 destroyed，判它等于把所有正常请求都当成挂断（实测表现：所有调用永远挂住不回）。
+- 实测三种情形：完整流 `{"aborted":false,"stream":true,"p":40,"c":60}`；中途挂断 `{"aborted":true,"stream":true,"p":25,"c":25}` 且上游日志出现 `UPSTREAM_ABORTED`；响应式中途挂断 `rowsBefore=2 rowsAfter=2`（一条都没多）。
+- `/v1/me` 对得上：两次调用 `requests: 2, tokens: [65, 85]`。
+
 ### 售卖代理只转发四个路由（白名单，不是透传）
 
 - `SALE_ROUTES`（导出常量，`Object.freeze`）只含 `/v1/chat/completions`、`/v1/completions`、`/v1/embeddings`、`/v1/responses`；`saleRouteOf(pathname)` 查表，查不到直接 404 `unknown_route`。
