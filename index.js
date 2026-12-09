@@ -168,6 +168,23 @@ export const saleReadiness = (view = {}) => {
 // A customer who says 'it does not work' is usually hitting 401/429/402; the
 // ledger only records successful calls, so failures need their own counter or
 // the seller is blind. Kept in memory: failures are a live signal, not records.
+// One GPU, two models sold: a request for the idle one should be able to take the
+// card over, but only when nobody has used the incumbent for a while. 0 = never.
+export const saleSwapAllowed = (idleMs, limitMs) => {
+  const limit = Number(limitMs)
+  if (!Number.isFinite(limit) || limit <= 0) return false
+  const idle = Number(idleMs)
+  if (!Number.isFinite(idle)) return false
+  return idle >= limit
+}
+
+export const saleIdleMs = (lastUsedAt, startedAt, now = Date.now()) => {
+  const used = Number(lastUsedAt) || 0
+  const born = Number(startedAt) || 0
+  const since = Math.max(used, born)
+  if (!since) return 0
+  return Math.max(0, Number(now) - since)
+}
 export const saleFailureSummary = (entries = [], now = Date.now(), windowMs = 3600000) => {
   const span = Math.max(60000, Number(windowMs) || 3600000)
   const recent = (Array.isArray(entries) ? entries : []).filter((one) => {
@@ -608,6 +625,8 @@ const DEFAULTS = {
   // The record stays and can still be confirmed if the money arrives late.
   orderExpireHours: 48,
   saleAutoStart: false,
+  // 0 = never displace a running model; otherwise ms of quiet before it may be swapped out.
+  saleSwapIdleMs: 0,
   saleNotifyUrl: '',
   saleNotifyFormat: 'json',
   saleNotifyTimeoutMs: 6000,
@@ -2568,7 +2587,7 @@ export function apply(ctx, config = {}) {
       // ownerPid lets a second instance (a CLI, another window) tell a live
       // server apart from a real orphan: killing someone else's model is
       // worse than leaving a port busy.
-      model.runtime = { pid: child.pid, port, ownerPid: process.pid }
+      model.runtime = { pid: child.pid, port, ownerPid: process.pid, startedAt: Date.now() }
       if (dropped.length) model.runtime.dropped = dropped
       model.launch = launch
       // "The model I last started" is what autoStart should bring back, now that
@@ -3228,6 +3247,8 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
 
   // Two customers asking for the same cold model should wait for one load, not
   // race two llama-server processes onto the same port.
+  // model id (or 'local/<id>' as the request names it) -> last settled call at.
+  const saleLastUse = new Map()
   const saleStarts = new Map()
   const saleStartModel = (state, model) => {
     const pending = saleStarts.get(model.id)
@@ -3269,12 +3290,26 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
     // Loading one model displaces whichever is running: fine for one seller
     // clicking buttons, wrong to do under a live customer's stream.
     if (running.size) {
-      return {
-        error: {
-          status: 503,
-          code: 'gpu_busy',
-          message: '已有模型在用显卡，无法按需启动 ' + wanted + '；等它空闲或由卖家切换',
-        },
+      // One card, several models on sale. Displacing an incumbent is only fair
+      // when nobody has touched it for a while; a live customer's stream must
+      // never be cut off because someone else asked for a different model.
+      const swapLimit = Number(state.saleSwapIdleMs ?? cfg.saleSwapIdleMs ?? 0)
+      const idleOf = (model) => saleIdleMs(saleLastUse.get(model.id) ?? saleLastUse.get('local/' + model.id), model.runtime?.startedAt)
+      const idles = live.map(idleOf)
+      if (swapLimit > 0 && idles.length && idles.every((idle) => saleSwapAllowed(idle, swapLimit))) {
+        for (const one of live) await stop(state, one.id)
+        pruneRunning()
+      } else {
+        const coldest = Math.min(...idles)
+        return {
+          error: {
+            status: 503,
+            code: 'gpu_busy',
+            message: swapLimit > 0
+              ? '已有模型在用显卡（最近 ' + Math.round(coldest / 1000) + ' 秒内有调用），无法让位给 ' + wanted + '；空闲满 ' + Math.round(swapLimit / 1000) + ' 秒后会自动切换'
+              : '已有模型在用显卡，无法按需启动 ' + wanted + '；等它空闲或由卖家切换',
+          },
+        }
       }
     }
     const started = await saleStartModel(state, cold)
@@ -3335,6 +3370,9 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
       promptTokens = estimateTokens(requestBody)
       completionTokens = estimateTokens(captured)
     }
+    // When was this model last asked for anything? The idle swap reads this and
+    // the panel shows it; it is memory-only because a restart resets idleness.
+    if (model) saleLastUse.set(String(model), Date.now())
     return saleCharge(digest, promptTokens, completionTokens, { model, stream, aborted: Boolean(extra.aborted) })
   }
 
@@ -4404,6 +4442,7 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
       pricing: salePrice(state),
       topupNote: state.saleTopupNote ?? cfg.saleTopupNote ?? '',
       autoStart: saleAutoStartOn(state),
+    swapIdleMs: Number(state.saleSwapIdleMs ?? cfg.saleSwapIdleMs ?? 0),
       queue: {
         max: Number(state.saleMaxInflight ?? cfg.saleMaxInflight ?? 0),
         live: [...saleInflight.values()].reduce((sum, n) => sum + n, 0),
@@ -5964,6 +6003,16 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
       case 'saleAutoStartSet': {
         const state = load()
         state.saleAutoStart = Boolean(args.enabled)
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
+      // Handing the card to whoever asks next is convenient and dangerous: the
+      // seller chooses how long a model must sit unused before it may be swapped.
+      case 'saleSwapSet': {
+        const state = load()
+        const raw = args.idleMs === '' || args.idleMs === undefined ? 0 : Number(args.idleMs)
+        if (!Number.isFinite(raw) || raw < 0 || raw > 86400000) return { ok: false, error: '空闲切换阈值要是 0 到 86400000 毫秒（0 = 永不切换）' }
+        state.saleSwapIdleMs = Math.round(raw)
         save(state)
         return { ok: true, sale: saleState() }
       }
