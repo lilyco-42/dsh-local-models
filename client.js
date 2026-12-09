@@ -336,6 +336,17 @@ window.__ModuleLoader__.load({
         'sale.corsPlaceholder': 'https://app.example.com,*.example.com（空 = 不允许）',
         'sale.saveCors': '保存跨域',
         'sale.notifyLine': '新订单通知：{state}{last}',
+        'sale.digestLine': '每日简报：{state}{last}',
+        'sale.digestLast': '上次 {at} {result}',
+        'sale.digestPlaceholder': '每天几点发，例如 09:30（空 = 关闭）',
+        'sale.saveDigest': '保存时间',
+        'sale.digestNow': '现在发一份',
+        'sale.digestSaved': '每天 {at} 把当日简报推到通知地址',
+        'sale.digestCleared': '已关闭每日简报',
+        'sale.digestSent': '简报已发出（HTTP {status}，{ms} ms）',
+        'sale.digestBad': '简报没发出去：{error}',
+        'sale.digestNoHook': '还没有通知地址',
+        'sale.errDigest': '设置失败',
         'sale.notifyPlaceholder': 'https://ntfy.sh/your-topic 或你自己的 webhook（空 = 关闭）',
         'sale.notifyFormatJson': '格式：JSON',
         'sale.notifyFormatText': '格式：纯文本',
@@ -681,6 +692,17 @@ window.__ModuleLoader__.load({
         'sale.corsPlaceholder': 'https://app.example.com,*.example.com (blank = browsers not allowed)',
         'sale.saveCors': 'Save origins',
         'sale.notifyLine': 'New-order webhook: {state}{last}',
+        'sale.digestLine': 'Daily digest: {state}{last}',
+        'sale.digestLast': 'last {at} {result}',
+        'sale.digestPlaceholder': 'HH:MM to send at, e.g. 09:30 (empty = off)',
+        'sale.saveDigest': 'Save time',
+        'sale.digestNow': 'Send one now',
+        'sale.digestSaved': 'Every day at {at} the brief goes to the webhook',
+        'sale.digestCleared': 'Daily digest is off',
+        'sale.digestSent': 'Digest sent (HTTP {status}, {ms} ms)',
+        'sale.digestBad': 'Digest not sent: {error}',
+        'sale.digestNoHook': 'no webhook configured yet',
+        'sale.errDigest': 'Could not save it',
         'sale.notifyPlaceholder': 'https://ntfy.sh/your-topic or your own webhook (empty = off)',
         'sale.notifyFormatJson': 'Format: JSON',
         'sale.notifyFormatText': 'Format: plain text',
@@ -2572,6 +2594,7 @@ const [queueText, setQueueText] = React.useState('')
       const [buyNote, setBuyNote] = React.useState('')
       const [plansText, setPlansText] = React.useState('')
       const [notifyUrl, setNotifyUrl] = React.useState('')
+      const [digestAt, setDigestAt] = React.useState('')
       const [notifyFormat, setNotifyFormat] = React.useState('json')
       const [orders, setOrders] = React.useState([])
       // One paragraph for the morning: today's numbers and who is waiting.
@@ -2650,6 +2673,10 @@ const [queueText, setQueueText] = React.useState('')
         if (sale?.notify?.url) setNotifyUrl((current) => current || sale.notify.url)
         if (sale?.notify?.format) setNotifyFormat(sale.notify.format)
       }, [sale?.notify?.url, sale?.notify?.format])
+
+      React.useEffect(() => {
+        if (sale?.digest?.at) setDigestAt((current) => current || sale.digest.at)
+      }, [sale?.digest?.at])
 
       const toggle = () => {
         setBusy(true)
@@ -2838,6 +2865,43 @@ const [queueText, setQueueText] = React.useState('')
             : t('sale.notifyCleared', '已关闭新订单通知'))
         })
       }
+
+      // Same channel as the order webhook: one URL, two kinds of noise the
+      // seller actually wants.
+      const saveDigest = (test) => {
+        setBusy(true)
+        setNotice(null)
+        void call({ op: 'saleDigestSet', at: digestAt.trim(), test: Boolean(test) }).then((r) => {
+          setBusy(false)
+          if (!r.ok) return setNotice(r.error ?? t('sale.errDigest', '设置失败'))
+          setSale((current) => (current ? { ...current, digest: r.digest } : current))
+          if (test) {
+            const last = r.sent
+            setNotice(last?.ok
+              ? t('sale.digestSent', '简报已发出（HTTP {status}，{ms} ms）', { status: last.status, ms: last.ms })
+              : t('sale.digestBad', '简报没发出去：{error}', { error: last?.error || t('sale.digestNoHook', '还没有通知地址') }))
+            return
+          }
+          setNotice(r.digest?.at
+            ? t('sale.digestSaved', '每天 {at} 把当日简报推到通知地址', { at: r.digest.at })
+            : t('sale.digestCleared', '已关闭每日简报'))
+        })
+      }
+
+      const digestNow = () => {
+        setBusy(true)
+        setNotice(null)
+        void call({ op: 'saleDigestNow' }).then((r) => {
+          setBusy(false)
+          if (!r.ok) return setNotice(r.error ?? t('sale.errDigest', '设置失败'))
+          setSale((current) => (current ? { ...current, digest: r.digest } : current))
+          const last = r.sent
+          setNotice(last?.ok
+            ? t('sale.digestSent', '简报已发出（HTTP {status}，{ms} ms）', { status: last.status, ms: last.ms })
+            : t('sale.digestBad', '简报没发出去：{error}', { error: last?.error || t('sale.digestNoHook', '还没有通知地址') }))
+        })
+      }
+
       const toggleAutoStart = () => {
         setBusy(true)
         void call({ op: 'saleAutoStartSet', enabled: !sale?.autoStart }).then((r) => {
@@ -3387,7 +3451,27 @@ const [queueText, setQueueText] = React.useState('')
           h('button', { style: css.btn(false), disabled: busy, onClick: () => saveNotify(false) }, t('sale.saveNotify', '保存通知')),
           h('button', { style: css.btn(true), disabled: busy || !notifyUrl.trim(), onClick: () => saveNotify(true) }, t('sale.testNotify', '发一条测试')),
         ),
-        orders.length
+        h('div', { style: { ...css.mono, marginBottom: '6px' } },
+          t('sale.digestLine', '每日简报：{state}{last}', {
+            state: sale?.digest?.at ? sale.digest.at : t('sale.off', '关闭'),
+            last: sale?.digest?.last
+              ? ' · ' + t('sale.digestLast', '上次 {at} {result}', {
+                at: new Date(sale.digest.last.at).toLocaleTimeString(),
+                result: sale.digest.last.ok ? '✓' : '✗ ' + (sale.digest.last.error || ''),
+              })
+              : '',
+          }),
+        ),
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px', alignItems: 'center', flexWrap: 'wrap' } },
+          h('input', {
+            value: digestAt,
+            placeholder: t('sale.digestPlaceholder', '每天几点发，例如 09:30（空 = 关闭）'),
+            onChange: (event) => setDigestAt(event.target.value),
+            style: { ...css.tierInput, width: '220px' },
+          }),
+          h('button', { style: css.btn(false), disabled: busy, onClick: () => saveDigest(false) }, t('sale.saveDigest', '保存时间')),
+          h('button', { style: css.btn(false), disabled: busy, onClick: digestNow }, t('sale.digestNow', '现在发一份')),
+        ),        orders.length
           ? h('div', { style: { marginBottom: '14px' } },
               h('div', { style: { ...css.mono, marginBottom: '4px' } }, t('sale.ordersTitle', '订单（新→旧）')),
               orders.slice(0, 6).map((one) =>

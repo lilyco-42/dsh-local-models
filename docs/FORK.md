@@ -619,3 +619,12 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 面板在 `readiness.done < total` 时逐行渲染 `✓`（灰）与 `✗ · 下一步`（琥珀色），全绿时收成一行「开店清单：全部就绪（7 项）」。
 - i18n 16 键（7 个标签 + 7 条提示 + 标题/全绿），中英双语；`test/locale.test.mjs` 的两条守门断言保证不漏。
 - 单测 `test/sale-readiness.test.mjs` 4 条（空状态 7 项全开、满配全绿、停着的模型与裸域名不算完成、试用单独也能算入口）；jsdom `ui-sale.mjs` 断言 `SHOWS_READY`，`ui-locale.mjs` 断言英文 `Setup 5/7` 与两条提示。
+### 每日简报：让卖家的手机会自己响
+
+- 面板已经有一份 `saleBrief` 文本，但只有打开窗口的人才看得到。日报的价值在「你不看的时候到」。
+- `saleDigestDue(lastDay, at, now)`（模块级导出）比的是**日键**而不是时间戳：`lastDay === 当天` 就不发。这样重启、合盖、定时器晚触发都不会重复发，也不会漏发一整天。
+- 没有单独的通知地址：复用 `saleNotifyUrl`，卖家只维护一个 webhook（ntfy / Bark / Server酱 / 自建），两种噪音走同一条线。
+- 一个 60 秒的 `setInterval`（`unref()`，不拖住进程）检查是否到点；到点就把 `saleBrief` 的文本 POST 出去，结果记进 `saleDigestLast`（面板显示「上次 09:30 ✓」）。
+- 「现在发一份」是 `saleDigestNow`，强制发送但会把**今天**记为已发——免得手动看完之后到点又来一条。
+- CLI 同款：`--digest 09:30` 存时间、`--digest-now` 立刻发（失败退出码 2），脚本类卖家不需要面板。
+- 单测 `test/digest.test.mjs` 5 条（未到点不发、到点发、当天只发一次、昨日已发今天到点再发、`25:00`/`9`/`0900` 一律不认）；工作区 `digest-e2e.mjs` 用真 HTTP 接收端验证载荷 `{event:'shop.digest',day,text}`。

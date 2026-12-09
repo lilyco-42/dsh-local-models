@@ -60,6 +60,8 @@ if (has('help') || has('h')) {
     '  --orders               list recent orders as JSON and exit',
     '  --confirm <order id>   mark an order paid (the customer then reads the key at /v1/buy)',
     '  --cancel <order id>    cancel an unpaid order',
+    '  --digest <HH:MM>       push the daily brief to --notify at that local time',
+    '  --digest-now           send the brief right now and exit',
     '  --print                print the sale state as JSON and exit',
   ].join('\n'))
   process.exit(0)
@@ -278,6 +280,24 @@ if (has('notify') || flag('notify-format') || has('notify-test')) {
     else console.error('test notification failed:', last?.error ?? 'no error text')
     if (!last?.ok) process.exit(2)
   }
+}
+
+// A seller who never opens the panel still wants the day's numbers; the digest
+// rides the order webhook so there is one URL to keep alive.
+if (flag('digest')) {
+  const saved = await ask({ op: 'saleDigestSet', at: flag('digest') })
+  if (!saved.ok) {
+    console.error('digest failed:', saved.error ?? 'unknown error')
+    process.exit(1)
+  }
+  console.log('daily digest at', saved.digest.at)
+  process.exit(0)
+}
+if (has('digest-now')) {
+  const sent = await ask({ op: 'saleDigestNow' })
+  const result = sent.sent ?? {}
+  console.log(JSON.stringify({ ok: Boolean(result.ok), status: result.status ?? 0, error: result.error ?? '', day: result.day ?? '' }))
+  process.exit(result.ok ? 0 : 2)
 }
 
 const state = (await ask({ op: 'sale' })).sale
