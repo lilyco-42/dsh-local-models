@@ -1,4 +1,0 @@
-{"at":"2026-12-09T11:33:19.011Z","keyId":"k_8a7a7fb6-d1c8-4b95-ad4f-e459e645531d","label":"限速,客户","prefix":"sk-7JDZ2J2","model":"local/m_test","promptTokens":5,"completionTokens":7,"credits":0.000049,"balance":0.999951,"stream":false}
-{"at":"2026-12-09T11:33:19.018Z","keyId":"k_8a7a7fb6-d1c8-4b95-ad4f-e459e645531d","label":"限速,客户","prefix":"sk-7JDZ2J2","model":"local/m_test","promptTokens":5,"completionTokens":7,"credits":0.000049,"balance":0.999902,"stream":false}
-{"at":"2026-12-09T11:33:20.029Z","keyId":"k_395e7b73-562a-4589-bbea-51ba36db0e84","label":"不限客户","prefix":"sk-0_9c-Ol","model":"local/m_test","promptTokens":5,"completionTokens":7,"credits":0.000049,"balance":null,"stream":false}
-{"at":"2026-12-09T11:33:20.032Z","keyId":"k_395e7b73-562a-4589-bbea-51ba36db0e84","label":"不限客户","prefix":"sk-0_9c-Ol","model":"local/m_test","promptTokens":5,"completionTokens":7,"credits":7,"balance":null,"stream":false}

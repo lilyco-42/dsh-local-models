@@ -11,3 +11,7 @@ runtime/
 # 本地配置
 .env
 *.local
+
+# Test scaffolding never belongs in the repo
+sale-*home*/
+test-home*/
