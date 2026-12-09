@@ -330,7 +330,8 @@ curl http://<你的地址>:8890/v1/chat/completions \
 跨域（CORS）：默认不允许浏览器直接调用。要给自己网页用就填来源（`https://app.example.com`，或 `*.example.com` 覆盖所有子域与主域），多个用逗号分隔，`*` 是全部放开——公开端口上不要随手填 `*`，任何网页都能花掉泄漏的密钥。预检 `OPTIONS` 由插件直接 204 应答，浏览器能读到 `x-lain42-credits` / `x-lain42-balance` / `x-ratelimit-*`。
 | HTTPS | 配 `saleTlsCert` / `saleTlsKey` 即可直接对公网开 TLS，不必非挂反代（证书读不到时自动退回 http 并在面板说明原因） |
 | 导出 | 「导出流水 CSV」按钮，字段与 `sale-ledger.jsonl` 一致；含逗号的客户名按 RFC 4180 加引号 |
-| CORS | 允许任意来源与 `OPTIONS` 预检，浏览器里直接调也行 |
+| 新订单通知 | 面板「新订单通知」填一个 webhook（ntfy.sh / Bark / 自建），客户下单就推送；载荷只带订单号、金额、打码邮箱与 `--confirm` 命令，没有密钥。单次尝试 6 秒超时，通知挂了也不影响客户下单。面板「发一条测试」走同一条路径 |
+| CORS | 默认不让浏览器直连；填了 `saleCors` 才放行指定来源（`*` 是全部放开），预检 `OPTIONS` 由插件直接 204 应答 |
 | 重启 | `saleEnabled` 与密钥表都存在模型库里，客户端重启后代理自动回来 |
 
 地址列表取本机所有非回环 IPv4，包括 EasyTier/Tailscale 这类虚拟网卡，所以接进虚拟局域网后，直接把 `http://10.x.x.x:8890/v1` 发给对方即可。要暴露到公网，在前面加一层反代并透传 `Authorization`——pingap/nginx 的完整配置与三处易踩的坑（`weight` 要高于兜底 location、`rewrite` 去掉前缀、请求体 ≥ 32 MB）写在 [docs/PUBLIC-SALE.md](docs/PUBLIC-SALE.md)。

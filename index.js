@@ -205,6 +205,43 @@ export function salePlanList(raw) {
  * The key is stored once, shown once, then erased. A paid order that has been read
  * is history: keeping plaintext around turns a backup of models.json into a wallet.
  */
+/**
+ * A notification must never be the reason a customer sees an error, and it
+ * must never carry a secret: the payload names the order, not the key.
+ */
+export function maskEmail(email) {
+  const text = String(email ?? '').trim().toLowerCase()
+  if (!text) return ''
+  const at = text.indexOf('@')
+  if (at <= 0) return text.slice(0, 2) + '***'
+  return text.slice(0, Math.min(2, at)) + '***' + text.slice(at)
+}
+
+export function orderNotice({ order, note = '', publicUrl = '' } = {}) {
+  const one = order ?? {}
+  const credits = Number(one.credits ?? 0)
+  const yuan = Number(one.yuan ?? 0)
+  const id = String(one.id ?? '')
+  const text = [
+    '新订单 ' + id + ' · ' + credits + ' 积分 / ¥' + yuan,
+    '邮箱：' + String(one.emailHint ?? maskEmail(one.email) ?? ''),
+    note ? '付款方式：' + note : '',
+    '确认收款：--confirm ' + id,
+    publicUrl ? '站点：' + publicUrl : '',
+  ].filter(Boolean).join('\n')
+  return {
+    title: '新订单 ' + id,
+    text,
+    payload: {
+      event: 'order.created',
+      order: { id, credits, yuan, email: String(one.emailHint ?? maskEmail(one.email)), at: one.at ?? null },
+      pay: note,
+      confirm: '--confirm ' + id,
+      site: publicUrl,
+    },
+  }
+}
+
 export function saleOrderTake(order) {
   if (!order || order.status !== 'paid' || !order.keyPlain) return null
   const key = order.keyPlain
@@ -501,6 +538,9 @@ const DEFAULTS = {
   // The record stays and can still be confirmed if the money arrives late.
   orderExpireHours: 48,
   saleAutoStart: false,
+  saleNotifyUrl: '',
+  saleNotifyFormat: 'json',
+  saleNotifyTimeoutMs: 6000,
   // A model that dies on its own (driver reset, OOM, a killed child) is
   // brought back, because a shop that only sells while the seller is awake
   // is not a shop. Disabled for deliberate stops, and capped so a model that
@@ -3998,6 +4038,52 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
     }
     return ids.length
   }
+  // ---- order notifications ---------------------------------------------
+
+  const saleNotifyConf = (state) => ({
+    url: String(state.saleNotifyUrl ?? cfg.saleNotifyUrl ?? '').trim(),
+    format: String(state.saleNotifyFormat ?? cfg.saleNotifyFormat ?? 'json') === 'text' ? 'text' : 'json',
+  })
+
+  /**
+   * POST the new order to whatever the seller uses (Bark, ntfy, Server酱, a
+   * tiny webhook). One attempt, short timeout: a customer's checkout must not
+   * hang because a phone is offline, and the seller still has `--orders`.
+   */
+  const notifyOrder = async (state, order) => {
+    const conf = saleNotifyConf(state)
+    if (!conf.url) return null
+    const notice = orderNotice({
+      order,
+      note: buyCfg(state).note,
+      publicUrl: state.salePublicUrl || cfg.salePublicUrl || '',
+    })
+    const started = Date.now()
+    const result = { at: started, ok: false, status: 0, error: '', ms: 0, orderId: String(order?.id ?? '') }
+    try {
+      const answer = await fetch(conf.url, {
+        method: 'POST',
+        headers: { 'content-type': conf.format === 'text' ? 'text/plain; charset=utf-8' : 'application/json' },
+        body: conf.format === 'text' ? notice.text : JSON.stringify(notice.payload),
+        signal: AbortSignal.timeout(Number(cfg.saleNotifyTimeoutMs ?? 6000)),
+      })
+      result.status = answer.status
+      result.ok = answer.ok
+      if (!answer.ok) result.error = 'HTTP ' + answer.status
+    } catch (error) {
+      result.error = String(error?.message ?? error)
+    }
+    result.ms = Date.now() - started
+    try {
+      const fresh = load()
+      fresh.saleNotifyLast = result
+      save(fresh)
+    } catch {
+      /* a failed note must not break anything else */
+    }
+    return result
+  }
+
   const saleBuyRoute = async (req, res) => {
     try {
       const state = load()
@@ -4062,6 +4148,8 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
       orders.push(order)
       if (orders.length > SALE_ORDER_MAX) state.saleOrders = orders.slice(-SALE_ORDER_MAX)
       save(state)
+      // Fire and forget: the customer must not wait for a phone to buzz.
+      void notifyOrder(state, order).catch(() => {})
       return saleSend(res, 200, {
         ok: true,
         order: { id: order.id, status: order.status, credits: order.credits, yuan: order.yuan, at: order.at },
@@ -4106,6 +4194,10 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
         auto: state.autoRestart !== false,
         last: state.lastRestart ?? null,
         stopped: state.restartStopped ?? null,
+      },
+      notify: {
+        ...saleNotifyConf(state),
+        last: state.saleNotifyLast ?? null,
       },
       trial: {
         ...trialCfg(state),
@@ -5670,6 +5762,27 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
         return { ok: true, sale: saleState() }
       }
 
+
+      case 'saleNotifySet': {
+        const state = load()
+        const url = String(args.url ?? '').trim()
+        if (url && !/^https?:\/\/[^\s]+$/i.test(url)) return { ok: false, error: '通知地址要以 http:// 或 https:// 开头' }
+        const format = String(args.format ?? 'json') === 'text' ? 'text' : 'json'
+        state.saleNotifyUrl = url
+        state.saleNotifyFormat = format
+        save(state)
+        let sample = null
+        if (args.test && url) {
+          sample = await notifyOrder(state, {
+            id: 'TEST-0000',
+            credits: 10,
+            yuan: 1,
+            emailHint: 'you***@example.com',
+            at: Date.now(),
+          })
+        }
+        return { ok: true, notify: { ...saleNotifyConf(load()), last: load().saleNotifyLast ?? null }, sample }
+      }
 
       // ---- start / stop / status ----
       case 'status': {

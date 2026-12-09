@@ -236,3 +236,31 @@ node tools/serve-sale.mjs --store ~/.dsh-sale/local-models --cancel  <订单号>
 ### 计费头的名字
 
 插件写的是 `x-sale-credits` / `x-sale-balance`（本轮之前文档写成 `x-lain42-*`，是另一套自营网关的名字）。现在两套都出现在 `access-control-expose-headers` 里，落地页与 `/try` 也改成实际名字——照文档写代码的客户不会读到一个永远拿不到的响应头。
+## 新订单推送到手机
+
+客户在 `/buy` 下单后，卖家不必盯着面板、也不必定时跑 `--orders`：填一次通知地址，插件会自己 POST 过去。
+
+面板「售卖」标签 →「新订单通知」输入框 →「发一条测试」；或者命令行：
+
+```bash
+node tools/serve-sale.mjs \
+  --store ~/.dsh-sale/local-models \
+  --notify https://ntfy.sh/lain42-orders \
+  --notify-format text --notify-test
+```
+
+- `--notify <url>`：任意 http(s) 端点。ntfy.sh、Bark、Server酱、自己的小脚本都行。
+- `--notify-format json|text`：`json` 给程序（`{"event":"order.created","order":{…},"confirm":"--confirm ORD…"}`），`text` 给手机（一行中文）。
+- `--notify-test`：发一条 `TEST-0000` 样单；发不出去时命令退出码 2，可以直接写进部署脚本。
+- 单次尝试、6 秒超时、`void` 发出：通知挂了订单照样成功，客户不会因为你的 webhook 超时看到报错。
+- 载荷里没有密钥、没有余额；邮箱已打码（`bu***@example.com`）——通知常常经过第三方服务器。
+
+实测（本地 receiver）：
+
+```text
+json  content-type: application/json
+      {"event":"order.created","order":{"id":"ORDMXG7N9GC-HHIW","credits":10,"yuan":1,"email":"bu***@example.com",…},"pay":"微信转账","confirm":"--confirm ORDMXG7N9GC-HHIW"}
+text  content-type: text/plain; charset=utf-8
+      新订单 ORDMXG7NC7W-MD4T · 10 积分 / ¥1 | 邮箱：bu***@example.com | 付款方式：微信转账 | 确认收款：--confirm ORDMXG7NC7W-MD4T
+test  test notification sent: HTTP 200 32ms（退出码 0）
+```
