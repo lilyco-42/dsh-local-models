@@ -643,3 +643,12 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 只在 `--smoke` 时走到 `process.exit`，普通人启动节点不受影响；`disposers` 会先卸载插件再退出，不留端口。
 - 实测（假 upstream，SSE + usage 5/7）：七步全绿、`credits 0.000049`；把 `--start` 去掉后 `FAIL 模型在跑 - 没有登记任何模型`、退出码 1。
 - 注意假 upstream 的模型记录必须带 `apiKey: 'server-key'`，否则插件转发时拿到 401/502 —— 这是测试脚手架的事，不是 `--smoke` 的事。
+### 失败调用：台账只记成功的，那失败去哪了
+
+- 客户说「就是调不通」，台账里却一行都没有——因为流水只写 2xx。看不见失败，卖家就只能猜。
+- `saleFailureSummary(entries, now, windowMs=3600000)`（模块级导出）按 code 归并、按次数降序；窗口最小 60 秒，避免有人问「1 毫秒内的真相」。
+- 记录点在 `saleError`：所有 401/402/403/404/413/429/502/503/504 都从这里出去，一处埋点覆盖全部错误码，不用每个分支各写一次。
+- `res.__salePath` 在 `saleHandler` 开头写入，于是每条失败都带路由（`/v1/chat/completions` vs `/v1/models`）——问题出在调用还是列模型，一眼分得清。
+- 内存里只留 300 条：扫描器打 401 不该把卖家磁盘或内存拖垮；失败是实时信号，不是账目。
+- 面板一行：`最近 1 小时失败 2 次（missing_key × 1 · rate_limited × 1）`，零失败时灰字「最近 1 小时没有失败的调用」。
+- 单测 `test/sale-failures.test.mjs` 4 条；e2e：无密钥 401 + 打满 rpm 429 之后 `byCode` 正好是 `{missing_key:1, rate_limited:1}`、`last.path=/v1/chat/completions`。

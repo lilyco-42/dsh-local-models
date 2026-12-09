@@ -165,6 +165,26 @@ export const saleReadiness = (view = {}) => {
   return { steps, done: steps.filter((one) => one.done).length, total: steps.length }
 }
 
+// A customer who says 'it does not work' is usually hitting 401/429/402; the
+// ledger only records successful calls, so failures need their own counter or
+// the seller is blind. Kept in memory: failures are a live signal, not records.
+export const saleFailureSummary = (entries = [], now = Date.now(), windowMs = 3600000) => {
+  const span = Math.max(60000, Number(windowMs) || 3600000)
+  const recent = (Array.isArray(entries) ? entries : []).filter((one) => {
+    const at = Number(one?.at)
+    return Number.isFinite(at) && now - at <= span
+  })
+  const counts = new Map()
+  for (const one of recent) {
+    const code = String(one.code || 'unknown')
+    counts.set(code, (counts.get(code) ?? 0) + 1)
+  }
+  const byCode = [...counts.entries()]
+    .map(([code, n]) => ({ code, n }))
+    .sort((left, right) => right.n - left.n || left.code.localeCompare(right.code))
+  const last = recent.length ? recent[recent.length - 1] : null
+  return { total: recent.length, windowMs: span, byCode, last }
+}
 export const saleQueueFull = (inflight, limit) => {
   const cap = Number(limit ?? 0)
   if (!Number.isFinite(cap) || cap <= 0) return false
@@ -3278,7 +3298,15 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
     res.end(body)
   }
 
+  // Bounded on purpose: a scanner hammering 401s must not grow this list forever.
+  const saleFailures = []
+  const saleNoteFailure = (code, path) => {
+    saleFailures.push({ at: Date.now(), code: String(code || 'unknown'), path: String(path || '') })
+    if (saleFailures.length > 300) saleFailures.splice(0, saleFailures.length - 300)
+  }
+
   const saleError = (res, failure) => {
+    saleNoteFailure(failure.code, res?.__salePath)
     if (failure.retryAfter) res.setHeader('retry-after', String(failure.retryAfter))
     saleSend(res, failure.status, { error: { type: 'invalid_request_error', code: failure.code, message: failure.message } })
   }
@@ -3562,6 +3590,8 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
       return
     }
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    // Failures are counted per route so the panel can say where a customer stopped.
+    res.__salePath = url.pathname
     if (req.method === 'GET' && (url.pathname === '/account' || url.pathname === '/v1/account')) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' })
       res.end(saleAccountPage(load()))
@@ -4414,6 +4444,9 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
     // sale tab is the tab a new seller opens first.
     view.serverExeFound = Boolean(resolveServerExe(cfg, storeDir))
     view.readiness = saleReadiness(view)
+    // 'It does not work' is usually a 401/402/429. The ledger only records paid
+    // calls, so the failures live in memory and expire on their own.
+    view.failures = saleFailureSummary(saleFailures)
     return view
   }
 

@@ -224,6 +224,8 @@ window.__ModuleLoader__.load({
         'sale.backedUp': '已备份 {keys} 把密钥、{ledger} 条流水（{kb} KB）',
         'sale.reportToday': '今日 {calls} 次调用 · {tokens} tokens · {credits} 积分',
         'sale.reportTotal': ' · 累计 {calls} 次 / {credits} 积分',
+        'sale.failNone': '最近 1 小时没有失败的调用',
+        'sale.failLine': '最近 1 小时失败 {total} 次（{list}）',
         'sale.readyTitle': '开店清单 {done}/{total}',
         'sale.readyAll': '开店清单：全部就绪（{total} 项）',
         'sale.ready.runtime': '已装 llama-server',
@@ -581,6 +583,8 @@ window.__ModuleLoader__.load({
         'sale.backedUp': 'Backed up {keys} keys and {ledger} ledger rows ({kb} KB)',
         'sale.reportToday': '{calls} calls today · {tokens} tokens · {credits} credits',
         'sale.reportTotal': ' · {calls} all time / {credits} credits',
+        'sale.failNone': 'No failed calls in the last hour',
+        'sale.failLine': '{total} failed calls in the last hour ({list})',
         'sale.readyTitle': 'Setup {done}/{total}',
         'sale.readyAll': 'Setup complete ({total} checks)',
         'sale.ready.runtime': 'llama-server installed',
@@ -3059,6 +3063,16 @@ const [queueText, setQueueText] = React.useState('')
             report.top.length ? ` · Top ${report.top[0].label} ${Number(report.top[0].credits).toFixed(6)}` : '',
           ].join('')
 
+      // A customer says 'it just does not work'; the ledger has no row because
+      // nothing was billed. This line names the codes instead of the prompt.
+      const failText = !sale?.failures
+        ? ''
+        : sale.failures.total === 0
+          ? t('sale.failNone', '最近 1 小时没有失败的调用')
+          : t('sale.failLine', '最近 1 小时失败 {total} 次（{list}）', {
+              total: sale.failures.total,
+              list: sale.failures.byCode.map((one) => one.code + ' × ' + one.n).join(' · '),
+            })
       // A fresh install is a wall of inputs; the checklist says which square is
       // still empty. It is computed on the host from the same state the tab
       // renders, so it cannot claim something the panel contradicts.
@@ -3241,7 +3255,12 @@ const [queueText, setQueueText] = React.useState('')
         ),
         notice ? h('div', { style: { color: 'var(--dsw-alias-label-error, #dc2626)', marginBottom: '10px' } }, String(notice)) : null,
         readyBlock,
-        report ? h('div', { style: { ...css.mono, marginBottom: '12px' } }, reportText) : null,
+        report ? h('div', { style: { ...css.mono, marginBottom: '4px' } }, reportText) : null,
+        sale?.failures
+          ? h('div', {
+              style: { ...css.mono, marginBottom: '12px', opacity: sale.failures.total ? 1 : 0.65, color: sale.failures.total ? 'var(--dsw-alias-label-warning, #d97706)' : undefined },
+            }, failText)
+          : null,
         report?.top?.length
           ? h('div', { style: { ...css.mono, marginBottom: '12px' } },
               ...report.top.slice(0, 3).map((row) =>
