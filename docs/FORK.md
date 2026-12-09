@@ -374,6 +374,12 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 5. 报告可下载为 `.md`（浏览器端 Blob，不经过宿主），因为粘贴板会被聊天工具折行、被工单系统转义。
 6. `tailLog` 现在只读文件末尾 `maxBytes`（`handle.read` + offset），不再把整份日志读进内存：一个跑了整周的 `server-*.log` 可能是几百 MB。窗口起点落在行中间时丢掉第一段残行，否则报告里会出现半行日志和半个 UTF-8 字符。
 
+### 余额耗尽时，那句话由卖家写
+
+- 402 的 `message` 是客户唯一会读的收款说明，硬编码「请联系管理员」等于把客户晾在原地。导出纯函数 `saleBrokeHint(balance, topupNote)` 负责这句话，`saleTopupSet` 落 `state.saleTopupNote`，`topupNoteOf(state)` 让 state 值压过 `cfg.saleTopupNote`。
+- 同一句话复用四处：402 body、`/v1/me.topup_note`、`/account` 顶部段落（HTML 转义 & < >）、面板的接入说明末行。文案只存一份，所以不会出现「页面上写了微信、接口还让你联系管理员」。
+- 留空不是错误：`saleBrokeHint` 退回「请联系卖家充值后重试」，新装的人不填也能用。
+- `test/sale-topup.test.mjs` 4 条锁住格式化（0、负数、带说明、空白说明）；`topup-note-e2e.mjs` 走真网关：设说明 → `/v1/me` 回显 → 打穿余额 → 402 带「充值方式」→ `/account` 有同一句 → 清空后回到通用文案。
 ### 下载失败要说清是哪个镜像、为什么
 
 1. `job.attempts` 按顺序记下每个失败的镜像与它的错误（`{url, error}`），`job.lastUrl` 指向最后失败的那个——面板的「镜像尝试：host → 原因」直接来自这里，不是重新猜一遍。

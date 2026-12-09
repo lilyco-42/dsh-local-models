@@ -1767,6 +1767,8 @@ window.__ModuleLoader__.load({
       // A statement is a file the seller hands over, not a screen they read.
       const [statement, setStatement] = React.useState(null)
       const [publicUrl, setPublicUrl] = React.useState('')
+      // The seller's own top-up instructions, printed by the 402 and /account.
+      const [saleNote, setSaleNote] = React.useState('')
       const [fresh, setFresh] = React.useState(null)
       const [topupNote, setTopupNote] = React.useState('')
       const [pricing, setPricing] = React.useState({ input: '', output: '' })
@@ -1795,6 +1797,10 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (sale?.publicUrl) setPublicUrl((current) => current || sale.publicUrl)
       }, [sale?.publicUrl])
+
+      React.useEffect(() => {
+        if (sale?.topupNote) setSaleNote((current) => current || sale.topupNote)
+      }, [sale?.topupNote])
 
       const toggle = () => {
         setBusy(true)
@@ -1879,6 +1885,15 @@ window.__ModuleLoader__.load({
           setBusy(false)
           if (r.ok) setSale(r.sale)
           else setNotice(r.error ?? '保存地址失败')
+        })
+      }
+
+      const saveSaleNote = () => {
+        setBusy(true)
+        void call({ op: 'saleTopupSet', note: saleNote }).then((r) => {
+          setBusy(false)
+          if (r.ok) { setSale(r.sale); setNotice('充值说明已保存') }
+          else setNotice(r.error ?? '保存说明失败')
         })
       }
 
@@ -1980,6 +1995,7 @@ window.__ModuleLoader__.load({
           '响应头 x-sale-credits 是本次花费、x-sale-balance 是剩余积分；GET /v1/me 查余额与用量。',
           '有速率限制时，响应头 x-ratelimit-limit / x-ratelimit-remaining / x-ratelimit-reset 告诉你还能打多少、多久恢复；429 另带 retry-after。',
           '对账：GET /v1/statement 直接返回这份对账单（Markdown），或者打开 /account 粘贴密钥自助查看。',
+          sale?.topupNote ? `充值：${sale.topupNote}` : '充值：联系卖家（余额不足时接口会返回 402 并附上充值方式）',
         ].join('\n')
       }
 
@@ -2079,6 +2095,15 @@ window.__ModuleLoader__.load({
             style: { ...css.tierInput, flex: '1 1 auto' },
           }),
           h('button', { style: css.btn(false), disabled: busy || publicUrl === (sale?.publicUrl ?? '') , onClick: savePublicUrl }, '保存地址'),
+        ),
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px', alignItems: 'center' } },
+          h('input', {
+            value: saleNote,
+            placeholder: '客户余额不足时看到的充值方式，例如 微信转账 30 元并备注密钥前缀',
+            onChange: (event) => setSaleNote(event.target.value),
+            style: { ...css.tierInput, flex: '1 1 auto' },
+          }),
+          h('button', { style: css.btn(false), disabled: busy || saleNote === (sale?.topupNote ?? ''), onClick: saveSaleNote }, '保存说明'),
         ),
         h('div', { style: { ...css.mono, marginBottom: '6px' } }, `默认价格：输入 ${sale?.pricing?.input ?? 1.5} · 输出 ${sale?.pricing?.output ?? 6} 积分 / 百万 token（1 元 = 10 积分）`),
         h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px' } },

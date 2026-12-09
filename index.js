@@ -164,6 +164,7 @@ const DEFAULTS = {
   // Set true when a reverse proxy fronts the sale port, so trials count the
   // real client from X-Forwarded-For instead of every caller sharing one IP.
   saleTrustProxy: false,
+  saleTopupNote: '',
   threads: 8,
   startupTimeoutMs: 180000,
   // Attach a matching vision projector automatically. It costs the same VRAM
@@ -837,6 +838,14 @@ async function diskFreeBytes(dir) {
   } catch {
     return Number.POSITIVE_INFINITY
   }
+}
+
+// The 402 body is the only thing a customer sees when the money runs out, so it
+// carries the seller's own top-up instructions instead of a generic "充值".
+export function saleBrokeHint(balance, topupNote = '') {
+  const head = `余额不足：${Number(balance ?? 0).toFixed(6)} 积分`
+  const note = String(topupNote ?? '').trim()
+  return note ? `${head}。充值方式：${note}` : `${head}。请联系卖家充值后重试`
 }
 async function readCmdline(pid) {
   try {
@@ -2378,9 +2387,15 @@ const saleInflight = new Map()
     }
 
     if (!soft && entry.credits != null && Number(entry.credits) <= 0) {
-      return { error: { status: 402, code: 'insufficient_credits', message: '余额不足：' + Number(entry.credits).toFixed(6) + ' 积分' } }
+      return { error: { status: 402, code: 'insufficient_credits', message: saleBrokeHint(entry.credits, topupNoteOf(state)) } }
     }
     return { entry, state, digest, rate }
+  }
+
+  /** Seller-written top-up instructions; the state value wins over the config. */
+  const topupNoteOf = (state) => {
+    const saved = typeof state?.saleTopupNote === 'string' ? state.saleTopupNote : ''
+    return (saved || cfg.saleTopupNote || '').trim()
   }
 
   const saleAllowed = (entry, model) => {
@@ -2570,7 +2585,7 @@ const saleInflight = new Map()
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     if (req.method === 'GET' && (url.pathname === '/account' || url.pathname === '/v1/account')) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' })
-      res.end(saleAccountPage())
+      res.end(saleAccountPage(load()))
       return
     }
     // Liveness for reverse proxies and customers: no key, no secrets — just
@@ -2654,6 +2669,8 @@ const saleInflight = new Map()
         // this key is actually charged, not the shop default.
         pricing: saleKeyPrice(auth.entry, auth.state),
         pricing_default: salePrice(auth.state),
+        // Where to send money, straight from the seller's own note.
+        topup_note: topupNoteOf(auth.state),
       }))
       return
     }
@@ -2818,7 +2835,7 @@ const saleInflight = new Map()
    * writing any code. The key stays in the browser: it is only used for a
    * same-origin fetch to /v1/me.
    */
-  const saleAccountPage = () => [
+  const saleAccountPage = (state = {}) => [
     '<!doctype html><meta charset="utf-8"><title>我的额度 · Lain42</title>',
     '<style>body{font:15px/1.6 system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 20px;color:#111}',
     'input{width:100%;padding:8px;font:inherit;border:1px solid #d4d4d8;border-radius:6px}',
@@ -2826,6 +2843,7 @@ const saleInflight = new Map()
     'table{border-collapse:collapse;width:100%;margin-top:16px}td,th{border-bottom:1px solid #e4e4e7;padding:6px 8px;text-align:left}',
     '.muted{color:#71717a}.err{color:#b91c1c}pre{background:#fafafa;border:1px solid #e4e4e7;border-radius:6px;padding:12px;overflow:auto;white-space:pre-wrap}</style>',
     '<h1>我的额度</h1><p class="muted">粘贴你的 <code>sk-</code> 密钥，只在本页内存里用，不会发往别处。</p>',
+    topupNoteOf(state) ? `<p><strong>充值方式：</strong>${topupNoteOf(state).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])}</p>` : '',
     '<input id="key" placeholder="sk-..." autocomplete="off">',
     '<button id="go">查询</button> <button id="stmt">对账单</button><div id="out"></div>',
     '<script>',
@@ -2843,6 +2861,7 @@ const saleInflight = new Map()
     '      ["客户", data.label], ["余额", fmt(data.credits)], ["周期额度", fmt(data.quota)], ["本周期已用", fmt(data.spent)],',
     '      ["日额度", fmt(data.daily_quota)], ["今日已用", fmt(data.daily_spent)], ["每分钟上限", data.rpm || "不限"],',
     '      ["累计调用", data.requests], ["tokens 入/出", (data.tokens || [0, 0]).join(" / ")],',
+    '      ["充值方式", data.topup_note || "-"],',
     '    ].map(([k, v]) => `<tr><th>${k}</th><td>${v === null || v === undefined ? "-" : v}</td></tr>`).join("") + "</table>"',
     '  } catch (error) { out.innerHTML = `<p class=err>${error.message}</p>` }',
     '}',
@@ -2945,6 +2964,7 @@ const saleInflight = new Map()
       // seller set one, the LAN addresses otherwise.
       publicUrl: state.salePublicUrl || cfg.salePublicUrl || '',
       pricing: salePrice(state),
+      topupNote: state.saleTopupNote ?? cfg.saleTopupNote ?? '',
       keys: saleKeys(state).map(saleView),
       topups: (Array.isArray(state.saleTopups) ? state.saleTopups : []).slice(-20).reverse(),
       // What /v1/models will answer, so the panel can show the same list.
@@ -4240,6 +4260,16 @@ const saleInflight = new Map()
           entry.dailySpent = 0
           entry.dailyDay = saleDayKey()
         }
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
+
+      // The sentence customers see when their balance hits zero.
+      case 'saleTopupSet': {
+        const state = load()
+        const note = String(args.note ?? '').trim()
+        if (note.length > 500) return { ok: false, error: '充值说明不要超过 500 字' }
+        state.saleTopupNote = note
         save(state)
         return { ok: true, sale: saleState() }
       }
