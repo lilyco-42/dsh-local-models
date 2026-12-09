@@ -6,6 +6,71 @@ window.__ModuleLoader__.load({
 
     const API = '/local-models/api'
     const PANEL_ID = 'local-models'
+    // ---- locale -------------------------------------------------------
+
+    // The host exposes `locale.register(namespace, { zh, en })` to every client
+    // plugin; without it the panel is Chinese-only for everyone. `t` starts as
+    // an identity function so the module stays usable when the service is not
+    // there (older host, unit tests) — every call site repeats its Chinese
+    // string as the fallback for exactly that reason.
+    const NS = 'local-models'
+    const START_HINTS = {
+      zh: {
+        args: '这个 llama-server 不认识插件给的参数（多半是版本太旧）。更新运行时后重试，或在配置里删掉不支持的字段。',
+        port_busy: '端口被别的程序占了。停掉占用它的程序，或把 portStart 换一个区间。',
+        backend: '显卡后端初始化失败。装好驱动与运行时（Vulkan/CUDA/ROCm），或把 backend 改成 cpu。',
+        memory: '显存或内存不够。把上下文调小、KV 换成 q4_0，或换更小的量化。',
+        model: '这个 GGUF 加载不了：文件不完整，或架构不受这个 llama-server 支持。',
+      },
+      en: {
+        args: 'This llama-server does not understand the arguments the plugin passed (it is probably too old). Update the runtime, or drop the unsupported field.',
+        port_busy: 'The port is taken by another program. Stop it, or move portStart to a free range.',
+        backend: 'The GPU backend failed to initialise. Install the driver and runtime (Vulkan/CUDA/ROCm), or set backend to cpu.',
+        memory: 'Not enough VRAM or RAM. Lower the context, switch KV to q4_0, or use a smaller quantisation.',
+        model: 'This GGUF will not load: the file is incomplete, or this llama-server does not support its architecture.',
+      },
+    }
+    const DICTS = {
+      zh: {
+        'panel.label': '本地模型',
+        'panel.title': '本地模型',
+        'panel.subtitle': '管理本地模型：在市场里下载，或用「添加」选一个已有文件；也可以在「中转站」里接入云端接口。',
+        'tab.installed': '已安装',
+        'tab.market': '市场',
+        'tab.relay': '中转站',
+        'tab.sale': '售卖',
+        'start.args': START_HINTS.zh.args,
+        'start.port_busy': START_HINTS.zh.port_busy,
+        'start.backend': START_HINTS.zh.backend,
+        'start.memory': START_HINTS.zh.memory,
+        'start.model': START_HINTS.zh.model,
+      },
+      en: {
+        'panel.label': 'Local models',
+        'panel.title': 'Local models',
+        'panel.subtitle': 'Download models from the market, add a file you already have, or wire a cloud endpoint in Relay.',
+        'tab.installed': 'Installed',
+        'tab.market': 'Market',
+        'tab.relay': 'Relay',
+        'tab.sale': 'Selling',
+        'start.args': START_HINTS.en.args,
+        'start.port_busy': START_HINTS.en.port_busy,
+        'start.backend': START_HINTS.en.backend,
+        'start.memory': START_HINTS.en.memory,
+        'start.model': START_HINTS.en.model,
+      },
+    }
+
+    /** Identity until apply() binds the host locale service. */
+    let t = (key, fallback) => (fallback === undefined ? key : fallback)
+
+    /** Localised start-failure hint; '' when the reason code is unknown. */
+    const startHint = (reason) => {
+      const code = String(reason || '')
+      const key = 'start.' + code
+      const value = t(key, '')
+      return value === key ? '' : value
+    }
 
     // ---- bridge -------------------------------------------------------
 
@@ -565,7 +630,11 @@ window.__ModuleLoader__.load({
           if (!r.ok) {
             // The host reads the server log and names the failure; showing only
             // "exit code 1" would send the user looking through 3000 lines.
-            setNotice({ kind: 'error', text: r.hint ? r.error + ' —— ' + r.hint : r.error })
+            // The host answers with a machine-readable `reason` next to its
+            // Chinese `hint`; prefer the localised sentence and keep the raw
+            // text so a bug report still carries what llama-server said.
+            const why = startHint(r.reason) || r.hint || ''
+            setNotice({ kind: 'error', text: why ? r.error + ' —— ' + why : r.error })
             return
           }
           setNotice({
@@ -2564,25 +2633,25 @@ const [queueText, setQueueText] = React.useState('')
     function LocalModelsPanel() {
       const [tab, setTab] = React.useState('installed')
       return h('div', { style: css.page },
-        h('div', { style: css.title }, '本地模型'),
-        h('div', { style: css.subtitle }, '管理本地模型：在市场里下载，或用「添加」选一个已有文件；也可以在「中转站」里接入云端接口。'),
+        h('div', { style: css.title }, t('panel.title', '本地模型')),
+        h('div', { style: css.subtitle }, t('panel.subtitle', '管理本地模型：在市场里下载，或用「添加」选一个已有文件；也可以在「中转站」里接入云端接口。')),
         h('div', { style: css.tabs },
           h('button', {
             style: css.tab(tab === 'installed'),
             onClick: () => setTab('installed'),
-          }, '已安装'),
+          }, t('tab.installed', '已安装')),
           h('button', {
             style: css.tab(tab === 'market'),
             onClick: () => setTab('market'),
-          }, '市场'),
+          }, t('tab.market', '市场')),
           h('button', {
             style: css.tab(tab === 'relay'),
             onClick: () => setTab('relay'),
-          }, '中转站'),
+          }, t('tab.relay', '中转站')),
           h('button', {
             style: css.tab(tab === 'sale'),
             onClick: () => setTab('sale'),
-          }, '售卖'),
+          }, t('tab.sale', '售卖')),
         ),
         h('div', { style: css.body },
           tab === 'relay'
@@ -2922,14 +2991,26 @@ const [queueText, setQueueText] = React.useState('')
     }
 
     return {
-      inject: ['slots'],
+      inject: ['slots', 'locale'],
       apply(ctx) {
+        if (ctx.locale && typeof ctx.locale.register === 'function') {
+          ctx.effect(() => ctx.locale.register(NS, DICTS), 'panel locale')
+          const bound = ctx.locale.bind(NS)
+          t = (key, fallback) => {
+            const value = bound(key)
+            if (typeof value !== 'string' || value === key) {
+              return fallback === undefined ? key : fallback
+            }
+            return value
+          }
+        }
+
         ctx.slots.inject('sidebar.panellist', () =>
           ctx.slots.register({
             name: 'sidebar.panellist',
             id: PANEL_ID,
             order: 5,
-            label: '本地模型',
+            label: t('panel.label', '本地模型'),
           }, ModelsIcon),
         )
 
