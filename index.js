@@ -449,6 +449,23 @@ function readJson(path, fallback) {
  * renamed over the original. A crash (or a full disk) leaves the previous
  * store intact instead of a half-written one that reads back as empty.
  */
+/**
+ * Apply repairs computed from an old snapshot onto whatever is on disk now.
+ *
+ * The startup pass takes seconds (it reads GGUF headers and rewrites provider
+ * rows), and it used to write its whole snapshot back at the end: a key or a
+ * top-up created in that window vanished, which looks exactly like data loss.
+ */
+export function mergeModelRepairs(fresh, computed) {
+  const models = Array.isArray(fresh?.models) ? fresh.models : []
+  for (const model of computed?.models ?? []) {
+    const target = models.find((one) => one.id === model.id)
+    if (!target) continue
+    if (model.port && !target.port) target.port = model.port
+    if (model.launch) target.launch = model.launch
+  }
+  return fresh
+}
 export function writeJson(path, value, mode = 0o644) {
   const body = `${JSON.stringify(value, null, 2)}\n`
   const temp = `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
@@ -847,6 +864,20 @@ export function saleBrokeHint(balance, topupNote = '') {
   const head = `余额不足：${Number(balance ?? 0).toFixed(6)} 积分`
   const note = String(topupNote ?? '').trim()
   return note ? `${head}。充值方式：${note}` : `${head}。请联系卖家充值后重试`
+}
+
+// A seller writes `local/*` or `qwen3*`, not a software licence: plain
+// equality would silently lock a key out of every model it was meant to reach.
+export function saleModelMatch(patterns, names) {
+  const list = (Array.isArray(patterns) ? patterns : []).map((p) => String(p ?? '').trim()).filter(Boolean)
+  if (!list.length) return true
+  const haystack = (Array.isArray(names) ? names : []).map(String)
+  return list.some((pattern) => {
+    if (pattern === '*') return true
+    if (!pattern.includes('*')) return haystack.includes(pattern)
+    const rx = new RegExp('^' + pattern.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$')
+    return haystack.some((name) => rx.test(name))
+  })
 }
 async function readCmdline(pid) {
   try {
@@ -1676,6 +1707,7 @@ export function apply(ctx, config = {}) {
    * that port belongs to someone else.
    */
   const reclaimOrphans = async (state) => {
+    const cleared = new Set()
     for (const model of state.models) {
       if (!model.runtime?.pid) continue
       const { pid, port } = model.runtime
@@ -1699,7 +1731,7 @@ export function apply(ctx, config = {}) {
         }
         if (!commandLine.includes('llama-server') || !commandLine.includes(model.path)) {
           // Not ours: forget the record rather than leaving a wrong pid.
-          delete model.runtime
+          cleared.add(model.id)
           continue
         }
         killTree(pid)
@@ -1712,11 +1744,16 @@ export function apply(ctx, config = {}) {
           }
         }
       }
-      delete model.runtime
+      cleared.add(model.id)
       // The model stays registered with its own port: on the next start it will
       // listen there again, so the picker entry remains valid.
     }
-    save(state)
+    if (!cleared.size) return
+    // Re-read before writing: this pass can take seconds, and the snapshot it
+    // started from is missing anything created since.
+    const fresh = load()
+    for (const model of fresh.models) if (cleared.has(model.id)) delete model.runtime
+    save(fresh)
   }
 
   const start = async (state, id, options = {}) => {
@@ -2035,6 +2072,8 @@ export function apply(ctx, config = {}) {
     inputPerM: entry.inputPerM ?? null,
     outputPerM: entry.outputPerM ?? null,
     lastCost: entry.lastCost ?? 0,
+    // Empty = every model; otherwise exact names or patterns like local/*.
+    models: Array.isArray(entry.models) ? entry.models : [],
   })
 
   /**
@@ -2403,7 +2442,7 @@ const saleInflight = new Map()
     const allow = Array.isArray(entry.models) ? entry.models.filter(Boolean) : []
     if (!allow.length) return true
     const names = [model.id, model.name, 'local/' + model.id, 'local/' + model.name]
-    return allow.some((name) => names.includes(name))
+    return saleModelMatch(allow, names)
   }
 
   const saleAutoStartOn = (state) => Boolean(state.saleAutoStart ?? cfg.saleAutoStart)
@@ -4570,7 +4609,9 @@ const saleInflight = new Map()
         if (stale) { model.launch = launch; changed = true }
         await noteProvider(model, await registerProvider(model, model.port, launch).catch(() => ({ ok: false })))
       }
-      if (changed) save(state)
+      // Merge into the current file instead of writing this snapshot back:
+      // the repairs took seconds, and sale keys created meanwhile would be lost.
+      if (changed) save(mergeModelRepairs(load(), state))
 
       if (!cfg.autoStart) return
       const target = state.models.find((m) => m.id === state.currentId) ?? state.models[0]
