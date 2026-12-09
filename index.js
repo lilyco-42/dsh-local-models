@@ -124,6 +124,41 @@ export const saleDaysLeft = (entry, now = Date.now()) => {
  * each, ordered by urgency: the money is already gone, then deadlines pass,
  * then silence (a customer who stopped calling is the cheapest one to win back).
  */
+export const SALE_ORDER_MAX = 200
+
+/** Orders are read over the phone and retyped, so keep them short and unambiguous. */
+export function saleOrderId(now = Date.now(), rand = Math.random) {
+  const stamp = Number(now).toString(36).toUpperCase()
+  const tail = Math.floor(rand() * 36 ** 4).toString(36).toUpperCase().padStart(4, '0')
+  return 'ORD' + stamp + '-' + tail
+}
+
+/** A customer may only buy a plan the seller published: credits are not user input. */
+export function salePlanOf(plans, credits) {
+  const wanted = Number(credits)
+  const list = Array.isArray(plans) ? plans : []
+  const hit = list.find((one) => Number(one?.credits) === wanted && Number(one?.credits) > 0)
+  return hit ? { credits: Number(hit.credits), yuan: Number(hit.yuan) } : null
+}
+
+export function salePlanList(raw) {
+  const list = Array.isArray(raw) ? raw : []
+  return list
+    .map((one) => ({ credits: Number(one?.credits), yuan: Number(one?.yuan) }))
+    .filter((one) => Number.isFinite(one.credits) && one.credits > 0 && one.credits <= 1e6 && Number.isFinite(one.yuan) && one.yuan > 0)
+    .slice(0, 6)
+}
+
+/**
+ * The key is stored once, shown once, then erased. A paid order that has been read
+ * is history: keeping plaintext around turns a backup of models.json into a wallet.
+ */
+export function saleOrderTake(order) {
+  if (!order || order.status !== 'paid' || !order.keyPlain) return null
+  const key = order.keyPlain
+  order.keyPlain = null
+  return key
+}
 export const FOLLOW_UP_ORDER = ['broke', 'expired', 'quota_done', 'expiring', 'low_credits', 'idle', 'never_used']
 
 export function saleFollowUps({ keys = [], rows = [], now = Date.now(), soonDays = 3, idleDays = 14, lowCredits = 0.5 } = {}) {
@@ -245,6 +280,15 @@ const DEFAULTS = {
   // real client from X-Forwarded-For instead of every caller sharing one IP.
   saleTrustProxy: false,
   saleTopupNote: '',
+  // Self-service purchase: the customer picks a plan, the seller confirms the
+  // money by hand, and only then does a key exist. No gateway is involved.
+  saleBuy: false,
+  saleBuyNote: '',
+  saleBuyPlans: [
+    { credits: 10, yuan: 1 },
+    { credits: 50, yuan: 5 },
+    { credits: 200, yuan: 20 },
+  ],
   saleAutoStart: false,
   threads: 8,
   startupTimeoutMs: 180000,
@@ -2851,8 +2895,20 @@ const saleInflight = new Map()
       res.end(page)
       return
     }
-    // Self-service trials live before any authorisation: the caller has no key
-    // yet, which is the whole point of the route.
+    // Buying and trials live before any authorisation: the caller has no key
+    // yet, which is the whole point of these routes.
+    if (req.method === 'GET' && (url.pathname === '/buy' || url.pathname === '/buy/')) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' })
+      res.end(saleBuyPage(load()))
+      return
+    }
+    if (url.pathname === '/v1/buy') {
+      if (req.method !== 'POST') {
+        return saleError(res, { status: 405, code: 'method_not_allowed', message: 'POST {"email":"…","credits":10}' })
+      }
+      void saleBuyRoute(req, res)
+      return
+    }
     if (url.pathname === '/v1/trial' || url.pathname === '/trial') {
       void saleTrialRoute(req, res)
       return
@@ -3202,6 +3258,119 @@ const saleInflight = new Map()
     }
   }
 
+  const buyCfg = (state) => {
+    const buy = state.saleBuy && typeof state.saleBuy === 'object' ? state.saleBuy : {}
+    return {
+      enabled: Boolean(buy.enabled ?? cfg.saleBuy),
+      note: typeof buy.note === 'string' ? buy.note : String(cfg.saleBuyNote ?? ''),
+      plans: salePlanList(buy.plans ?? cfg.saleBuyPlans),
+    }
+  }
+
+  const saleBuyPage = (state) => {
+    const buy = buyCfg(state)
+    const esc = (value) => String(value ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch])
+    const rows = buy.plans
+      .map((one, index) => '<label class="plan"><input type="radio" name="plan" value="' + esc(one.credits) + '"' + (index === 0 ? ' checked' : '') + '> ' + esc(one.credits) + ' 积分 · ' + esc(one.yuan) + ' 元</label>')
+      .join('')
+    return [
+      '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+      '<title>购买积分</title>',
+      '<style>body{font:15px/1.6 system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 16px;color:#1b1b1f}',
+      'h1{font-size:20px}code,pre{background:#f4f4f6;border-radius:6px}pre{padding:10px;overflow:auto}',
+      '.plan{display:block;margin:6px 0}input[type=email],input[type=text]{width:100%;padding:8px;box-sizing:border-box;margin-top:6px}',
+      'button{padding:8px 16px;margin-top:10px}.muted{color:#666;font-size:13px}</style>',
+      '<h1>购买积分</h1>',
+      buy.note ? '<p>付款方式：' + esc(buy.note) + '</p>' : '<p class="muted">卖家还没填付款方式，先下单再联系。</p>',
+      '<form id="buy">' + rows,
+      '<input type="email" id="email" placeholder="you@example.com" required>',
+      '<button type="submit">下单</button></form>',
+      '<pre id="out" hidden></pre>',
+      '<h2 style="font-size:16px">已付款？查订单</h2>',
+      '<form id="query"><input type="text" id="order" placeholder="订单号 ORD...">',
+      '<input type="email" id="qemail" placeholder="下单用的邮箱">',
+      '<button type="submit">查询</button></form>',
+      '<pre id="qout" hidden></pre>',      '<script>',
+      'var post = function (body) { return fetch("/v1/buy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(function (r) { return r.json() }) };',
+      'var show = function (node, data) { node.hidden = false; node.textContent = JSON.stringify(data, null, 2) };',
+      'document.getElementById("buy").addEventListener("submit", function (event) {',
+      '  event.preventDefault();',
+      '  var plan = document.querySelector("input[name=plan]:checked");',
+      '  post({ email: document.getElementById("email").value, credits: Number(plan ? plan.value : 0) }).then(function (data) { show(document.getElementById("out"), data) });',
+      '});',
+      'document.getElementById("query").addEventListener("submit", function (event) {',
+      '  event.preventDefault();',
+      '  post({ query: document.getElementById("order").value, email: document.getElementById("qemail").value }).then(function (data) { show(document.getElementById("qout"), data) });',
+      '});',
+      '<' + '/script>',
+    ].join('')
+  }
+  const saleBuyRoute = async (req, res) => {
+    try {
+      const state = load()
+      const buy = buyCfg(state)
+      if (!buy.enabled) return saleError(res, { status: 403, code: 'buy_disabled', message: '这个站点没有开放自助购买，请联系卖家' })
+      let body = {}
+      try {
+        body = JSON.parse((await readBody(req, 16 * 1024)) || '{}')
+      } catch {
+        return saleError(res, { status: 400, code: 'bad_json', message: '请求体要是 JSON' })
+      }
+      if (!Array.isArray(state.saleOrders)) state.saleOrders = []
+      const orders = state.saleOrders
+      const email = String(body?.email ?? '').trim().toLowerCase()
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return saleError(res, { status: 400, code: 'bad_email', message: '请填写邮箱，例如 you@example.com' })
+      }
+      const emailKey = trialEmailKey(email)
+      // Orders keep a hint, not the address: the seller must recognise who paid,
+      // and a leaked orders file should not double as a mailing list.
+      const hint = email.replace(/^(.{1,2}).*(@.*)$/, '$1***$2')
+      const query = typeof body?.query === 'string' ? body.query.trim().toUpperCase() : ''
+      if (query) {
+        const order = orders.find((one) => one.id === query && one.emailKey === emailKey)
+        if (!order) return saleError(res, { status: 404, code: 'order_not_found', message: '订单号或邮箱对不上' })
+        const key = saleOrderTake(order)
+        if (key) save(state)
+        return saleSend(res, 200, {
+          ok: true,
+          order: { id: order.id, status: order.status, credits: order.credits, yuan: order.yuan, at: order.at, paidAt: order.paidAt ?? null },
+          key: key ?? null,
+          note: key
+            ? '密钥只显示这一次，请立刻保存。'
+            : order.status === 'paid'
+              ? '这把订单的密钥已经显示过了；忘了就联系卖家。'
+              : '还没确认收款，付款后联系卖家确认。',
+        })
+      }
+      const plan = salePlanOf(buy.plans, body?.credits)
+      if (!plan) return saleError(res, { status: 400, code: 'bad_plan', message: '请选择页面上公布的套餐' })
+      const mine = orders.filter((one) => one.emailKey === emailKey && one.status === 'pending')
+      if (mine.length >= 3) {
+        return saleError(res, { status: 429, code: 'too_many_orders', message: '你还有 3 个没付款的订单，先付款或联系卖家' })
+      }
+      const order = {
+        id: saleOrderId(),
+        emailKey,
+        emailHint: hint,
+        credits: plan.credits,
+        yuan: plan.yuan,
+        status: 'pending',
+        at: Date.now(),
+      }
+      orders.push(order)
+      if (orders.length > SALE_ORDER_MAX) state.saleOrders = orders.slice(-SALE_ORDER_MAX)
+      save(state)
+      return saleSend(res, 200, {
+        ok: true,
+        order: { id: order.id, status: order.status, credits: order.credits, yuan: order.yuan, at: order.at },
+        pay: buy.note,
+        note: '记下订单号，付款后点「查询」取密钥；卖家确认收款之前查询会显示 pending。',
+      })
+    } catch (error) {
+      return saleError(res, { status: 500, code: 'buy_failed', message: String(error?.message ?? error) })
+    }
+  }
   const saleState = () => {
     const state = load()
     return {
@@ -3220,6 +3389,11 @@ const saleInflight = new Map()
       topups: (Array.isArray(state.saleTopups) ? state.saleTopups : []).slice(-20).reverse(),
       // What /v1/models will answer, so the panel can show the same list.
       catalog: state.models.map((m) => ({ id: 'local/' + m.id, name: m.name, ready: running.has(m.id) })),
+      buy: {
+        ...buyCfg(state),
+        pending: (Array.isArray(state.saleOrders) ? state.saleOrders : []).filter((one) => one.status === 'pending').length,
+        paid: (Array.isArray(state.saleOrders) ? state.saleOrders : []).filter((one) => one.status === 'paid').length,
+      },
       trial: {
         ...trialCfg(state),
         issued: Array.isArray(state.saleTrials) ? state.saleTrials.length : 0,
@@ -4560,6 +4734,84 @@ const saleInflight = new Map()
 
       // Trial offer: turn it on, price it, or forget who already took one.
       case 'saleTrialSet':
+      // Purchases: the seller confirms money by hand, then the key exists.
+      case 'saleBuySet': {
+        const state = load()
+        const buy = state.saleBuy && typeof state.saleBuy === 'object' ? state.saleBuy : {}
+        if (args.enabled != null) buy.enabled = Boolean(args.enabled)
+        if (typeof args.note === 'string') {
+          if (args.note.length > 500) return { ok: false, error: '付款说明不要超过 500 字' }
+          buy.note = args.note
+        }
+        if (args.plans != null) {
+          const raw = typeof args.plans === 'string'
+            ? args.plans.split(/[,\n]/).map((piece) => {
+              const [credits, yuan] = piece.split(':').map((one) => Number(String(one).trim()))
+              return { credits, yuan }
+            })
+            : args.plans
+          const plans = salePlanList(raw)
+          if (!plans.length) return { ok: false, error: '套餐写成「积分:元」，例如 10:1' }
+          buy.plans = plans
+        }
+        state.saleBuy = buy
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
+      case 'saleOrders': {
+        const state = load()
+        const orders = Array.isArray(state.saleOrders) ? state.saleOrders : []
+        // Newest first: the seller is looking for the one that just came in.
+        const list = orders.slice(-60).reverse().map((one) => ({
+          id: one.id,
+          emailHint: one.emailHint ?? '',
+          credits: one.credits,
+          yuan: one.yuan,
+          status: one.status,
+          at: one.at,
+          paidAt: one.paidAt ?? null,
+          keyId: one.keyId ?? null,
+          keyWaiting: Boolean(one.keyPlain),
+        }))
+        return { ok: true, orders: list, sale: saleState() }
+      }
+      case 'saleOrderConfirm': {
+        const state = load()
+        const orders = Array.isArray(state.saleOrders) ? state.saleOrders : []
+        const order = orders.find((one) => one.id === String(args.id ?? '').trim().toUpperCase())
+        if (!order) return { ok: false, error: '找不到这个订单' }
+        if (order.status === 'paid') return { ok: false, error: '这个订单已经确认过了' }
+        if (order.status === 'cancelled') return { ok: false, error: '这个订单已经取消了' }
+        const made = saleKeyMake(state, { label: '购买 ' + (order.emailHint || order.id), credits: order.credits, models: [] })
+        order.status = 'paid'
+        order.paidAt = Date.now()
+        order.keyId = made.entry.id
+        // Held only until the customer reads it through /v1/buy.
+        order.keyPlain = made.raw
+        if (!Array.isArray(state.saleTopups)) state.saleTopups = []
+        state.saleTopups.push({ at: Date.now(), keyId: made.entry.id, label: made.entry.label, credits: order.credits, balance: order.credits, note: '订单 ' + order.id + ' · ' + order.yuan + ' 元' })
+        if (state.saleTopups.length > 500) state.saleTopups = state.saleTopups.slice(-500)
+        save(state)
+        return { ok: true, order: { id: order.id, status: order.status, credits: order.credits, yuan: order.yuan }, sale: saleState() }
+      }
+      case 'saleOrderCancel': {
+        const state = load()
+        const order = (Array.isArray(state.saleOrders) ? state.saleOrders : []).find((one) => one.id === String(args.id ?? '').trim().toUpperCase())
+        if (!order) return { ok: false, error: '找不到这个订单' }
+        if (order.status === 'paid') return { ok: false, error: '已付款的订单不能取消' }
+        order.status = 'cancelled'
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
+      case 'saleOrderKey': {
+        const state = load()
+        const order = (Array.isArray(state.saleOrders) ? state.saleOrders : []).find((one) => one.id === String(args.id ?? '').trim().toUpperCase())
+        if (!order) return { ok: false, error: '找不到这个订单' }
+        const key = saleOrderTake(order)
+        if (!key) return { ok: false, error: '这把订单没有待显示的密钥（已经给过客户，或还没确认收款）' }
+        save(state)
+        return { ok: true, key, sale: saleState() }
+      }
       case 'saleTrialReset': {
         const state = load()
         if (op === 'saleTrialReset') {

@@ -46,7 +46,21 @@
         # 客户余额不足（402）与 /account 页展示的充值方式，例如「微信转账 30 元并备注密钥前缀」。留空则提示联系卖家。
         saleTopupNote: ''
         # 客户请求一个停着的模型时自动加载（显卡被别的模型占着则返回 503 gpu_busy）。
+# 客户请求一个停着的模型时自动加载（显卡被别的模型占着则返回 503 gpu_busy）。
         saleAutoStart: false
+        # 自助购买页（/buy）：客户选套餐下单，卖家在面板确认收款后才生成密钥。
+        # 没有任何支付网关参与，确认这一步是人工的。
+        saleBuy: false
+        # 页面上的付款说明，例如「微信转账给 xxx，备注订单号」。
+        saleBuyNote: ''
+        # 套餐：积分与人民币，写成数组。页面只允许买这里列出的档位。
+        saleBuyPlans:
+          - credits: 10
+            yuan: 1
+          - credits: 50
+            yuan: 5
+          - credits: 200
+            yuan: 20
         threads: 8
         startupTimeoutMs: 180000
         # 是否自动挂载同目录的视觉投影器（mmproj）。
