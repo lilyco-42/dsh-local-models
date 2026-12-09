@@ -51,6 +51,8 @@
         saleMaxInflight: 0
         # 跨域来源：浏览器直连时填 https://app.example.com 或 *.example.com，逗号分隔。空 = 不允许浏览器调用。
         saleCors: ''
+        # SSE 心跳：上游静默超过这个毫秒数就补一个注释帧，防止反代把连接掐断（0 = 关）
+        saleHeartbeatMs: 15000
         # 自助购买页（/buy）：客户选套餐下单，卖家在面板确认收款后才生成密钥。
         # 没有任何支付网关参与，确认这一步是人工的。
         saleBuy: false

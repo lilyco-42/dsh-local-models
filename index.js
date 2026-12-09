@@ -441,6 +441,7 @@ const DEFAULTS = {
   // wants 1-2 so a queue never builds up behind a single card.
   saleMaxInflight: 0,
   saleCors: '',
+  saleHeartbeatMs: 15000,
   threads: 8,
   startupTimeoutMs: 180000,
   // Attach a matching vision projector automatically. It costs the same VRAM
@@ -2911,12 +2912,28 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
         // last token exists. Pass it straight through and settle at the end.
         if (streaming) {
           res.writeHead(up.statusCode ?? 502, { 'content-type': type, 'cache-control': 'no-cache' })
+          // A reverse proxy drops an idle socket long before a 13B model on a
+          // laptop finishes its prompt. A comment frame is legal SSE, ignored by
+          // every client, and keeps the pipe alive until the first token.
+          const beatMs = Number(cfg.saleHeartbeatMs ?? 15000)
+          let beat = null
+          const stopBeat = () => {
+            if (beat) clearInterval(beat)
+            beat = null
+          }
+          if (beatMs > 0) {
+            beat = setInterval(() => {
+              if (!res.writableEnded && !res.destroyed) res.write(': keep-alive\n\n')
+            }, beatMs)
+            if (typeof beat.unref === 'function') beat.unref()
+          }
           let captured = ''
           let settled = false
           let aborted = false
           const settleOnce = () => {
             if (settled) return
             settled = true
+            stopBeat()
             if ((up.statusCode ?? 500) < 400) saleSettle(auth.digest, requestBody, captured, true, { aborted })
           }
           // A customer who hangs up does not stop the model by itself: without
