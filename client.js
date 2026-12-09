@@ -1781,6 +1781,9 @@ window.__ModuleLoader__.load({
       const [report, setReport] = React.useState(null)
       // Who needs a message today: money gone, deadline passing, or silence.
       const [follow, setFollow] = React.useState([])
+      const [buyNote, setBuyNote] = React.useState('')
+      const [plansText, setPlansText] = React.useState('')
+      const [orders, setOrders] = React.useState([])
 
       const refresh = React.useCallback(() => {
         void call({ op: 'sale' }).then((r) => {
@@ -1794,6 +1797,9 @@ window.__ModuleLoader__.load({
         })
         void call({ op: 'saleFollowUps' }).then((r) => {
           if (r.ok) setFollow(r.list ?? [])
+        })
+        void call({ op: 'saleOrders' }).then((r) => {
+          if (r.ok) setOrders(r.orders ?? [])
         })
       }, [])
 
@@ -1812,6 +1818,13 @@ window.__ModuleLoader__.load({
         if (sale?.topupNote) setSaleNote((current) => current || sale.topupNote)
       }, [sale?.topupNote])
 
+      React.useEffect(() => {
+        if (sale?.buy?.note) setBuyNote((current) => current || sale.buy.note)
+        if (sale?.buy?.plans?.length) {
+          setPlansText((current) => current || sale.buy.plans.map((one) => one.credits + ':' + one.yuan).join(', '))
+        }
+      }, [sale?.buy?.note, sale?.buy?.plans])
+
       const toggle = () => {
         setBusy(true)
         setNotice(null)
@@ -1819,6 +1832,36 @@ window.__ModuleLoader__.load({
           setBusy(false)
           if (r.ok) setSale(r.sale)
           else setNotice(r.error ?? '开启失败')
+        })
+      }
+
+      const saveBuy = (enabled) => {
+        setBusy(true)
+        void call({ op: 'saleBuySet', enabled, note: buyNote, plans: plansText }).then((r) => {
+          setBusy(false)
+          if (!r.ok) return setNotice(r.error ?? '保存失败')
+          setSale(r.sale)
+          setNotice(enabled ? '自助购买已开放：客户打开 /buy 下单' : '自助购买已关闭')
+        })
+      }
+
+      const confirmOrder = (id) => {
+        setBusy(true)
+        void call({ op: 'saleOrderConfirm', id }).then((r) => {
+          setBusy(false)
+          if (!r.ok) return setNotice(r.error ?? '确认失败')
+          setSale(r.sale)
+          setNotice(`订单 ${id} 已确认，密钥等客户到 /buy 查询时显示一次`)
+        })
+      }
+
+      const cancelOrder = (id) => {
+        setBusy(true)
+        void call({ op: 'saleOrderCancel', id }).then((r) => {
+          setBusy(false)
+          if (!r.ok) return setNotice(r.error ?? '取消失败')
+          setSale(r.sale)
+          setNotice(`订单 ${id} 已取消`)
         })
       }
 
@@ -2211,6 +2254,37 @@ window.__ModuleLoader__.load({
           sale?.trial?.issued ? h('button', { style: css.btn(false), onClick: resetTrials }, '清空领取记录') : null,
           h('span', { style: css.mono }, `curl -X POST ${String(sale?.publicUrl || (sale?.urls ?? [])[0] || '').replace(/\/v1$/, '')}/v1/trial -H 'content-type: application/json' -d '{"email":"you@example.com"}'`),
         ),
+        h('div', { style: { ...css.mono, marginBottom: '6px' } },
+          `自助购买：${sale?.buy?.enabled ? '开放' : '关闭'} · 待确认 ${sale?.buy?.pending ?? 0} · 已售 ${sale?.buy?.paid ?? 0} · 页面 ${String(sale?.publicUrl || (sale?.urls ?? [])[0] || '').replace(/\/v1$/, '')}/buy`,
+        ),
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '8px', flexWrap: 'wrap' } },
+          h('input', {
+            value: buyNote,
+            placeholder: '付款说明，例如 微信转账后把订单号发我',
+            onChange: (event) => setBuyNote(event.target.value),
+            style: { ...css.tierInput, flex: '1 1 240px' },
+          }),
+          h('input', {
+            value: plansText,
+            placeholder: '套餐 积分:元，例如 10:1, 50:5',
+            onChange: (event) => setPlansText(event.target.value),
+            style: { ...css.tierInput, width: '220px' },
+          }),
+          h('button', { style: css.btn(true), disabled: busy, onClick: () => saveBuy(true) }, sale?.buy?.enabled ? '保存套餐' : '开放自助购买'),
+          sale?.buy?.enabled ? h('button', { style: css.btn(false), disabled: busy, onClick: () => saveBuy(false) }, '关闭') : null,
+        ),
+        orders.length
+          ? h('div', { style: { marginBottom: '14px' } },
+              h('div', { style: { ...css.mono, marginBottom: '4px' } }, '订单（新→旧）'),
+              orders.slice(0, 6).map((one) =>
+                h('div', { key: one.id, style: { display: 'flex', gap: '8px', alignItems: 'center', ...css.mono, marginBottom: '4px', flexWrap: 'wrap' } },
+                  h('span', null, `${one.id} · ${one.emailHint} · ${one.credits} 积分 / ${one.yuan} 元 · ${one.status}`),
+                  one.status === 'pending' ? h('button', { style: css.btn(true), disabled: busy, onClick: () => confirmOrder(one.id) }, '确认收款') : null,
+                  one.status === 'pending' ? h('button', { style: css.btn(false), disabled: busy, onClick: () => cancelOrder(one.id) }, '取消') : null,
+                ),
+              ),
+            )
+          : null,
         h('div', { style: { display: 'flex', gap: '8px', marginBottom: '10px' } },
           h('input', {
             value: label,
