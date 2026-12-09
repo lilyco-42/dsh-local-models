@@ -327,6 +327,11 @@ window.__ModuleLoader__.load({
         'sale.autoStartOff': '关闭按需启动',
         'sale.autoStartOn': '开启按需启动',
         'sale.queueLine': '同时在途：{max}{live} · 满了给 503 queue_full，本机只有一张显卡时建议 1–2',
+        'sale.swapLine': '空闲让位：{state} · 客户请求另一个模型时，正占着显卡的模型空闲满 {sec} 秒才会被换下',
+        'sale.swapPlaceholder': '秒，0=不换',
+        'sale.saveSwap': '保存让位阈值',
+        'sale.swapSaved': '空闲让位：{state} · 阈值 {sec} 秒',
+        'sale.swapBad': '让位阈值要是不小于 0 的秒数（0 = 永不换下）',
         'sale.queueLive': ' · 当前 {n}',
         'sale.zeroUnlimited': '0 = 不限',
         'sale.saveLimit': '保存上限',
@@ -686,6 +691,11 @@ window.__ModuleLoader__.load({
         'sale.autoStartOff': 'Turn start-on-demand off',
         'sale.autoStartOn': 'Turn start-on-demand on',
         'sale.queueLine': 'Shop-wide in flight: {max}{live} · beyond it returns 503 queue_full; 1–2 is right for a single GPU',
+        'sale.swapLine': 'Idle hand-over: {state} · a different model may take the card only after the busy one sits unused for {sec}s',
+        'sale.swapPlaceholder': 'seconds, 0 = never',
+        'sale.saveSwap': 'Save hand-over threshold',
+        'sale.swapSaved': 'Idle hand-over: {state} · threshold {sec}s',
+        'sale.swapBad': 'The threshold has to be zero or more seconds (0 = never hand the card over)',
         'sale.queueLive': ' · {n} now',
         'sale.zeroUnlimited': '0 = unlimited',
         'sale.saveLimit': 'Save limit',
@@ -2623,6 +2633,7 @@ const budgetText = (mib) => {
       const [fresh, setFresh] = React.useState(null)
       const [topupNote, setTopupNote] = React.useState('')
       const [pricing, setPricing] = React.useState({ input: '', output: '' })
+      const [swapSec, setSwapSec] = React.useState('')
       const [ledger, setLedger] = React.useState([])
       const [report, setReport] = React.useState(null)
       // Who needs a message today: money gone, deadline passing, or silence.
@@ -2699,6 +2710,10 @@ const [queueText, setQueueText] = React.useState('')
       React.useEffect(() => {
         if (sale?.queue) setQueueText((current) => current || String(sale.queue.max ?? 0))
       }, [sale?.queue?.max])
+
+      React.useEffect(() => {
+        if (sale?.swapIdleMs !== undefined) setSwapSec((current) => current || String(Math.round(Number(sale.swapIdleMs) / 1000)))
+      }, [sale?.swapIdleMs])
 
       React.useEffect(() => {
         if (sale?.buy?.note) setBuyNote((current) => current || sale.buy.note)
@@ -2960,6 +2975,22 @@ const [queueText, setQueueText] = React.useState('')
               state: r.autoRestart ? t('sale.on', '开') : t('sale.off', '关'),
             }))
           } else setNotice(r.error ?? t('sale.errModify', '修改失败'))
+        })
+      }
+
+      // Seconds are what a seller thinks in; the plugin stores milliseconds.
+      const saveSwap = () => {
+        const sec = Number(swapSec === '' ? 0 : swapSec)
+        if (!Number.isFinite(sec) || sec < 0) return setNotice(t('sale.swapBad', '让位阈值要是不小于 0 的秒数（0 = 永不换下）'))
+        setBusy(true)
+        void call({ op: 'saleSwapSet', idleMs: Math.round(sec * 1000) }).then((r) => {
+          setBusy(false)
+          if (!r.ok) return setNotice(r.error ?? t('sale.errModify', '修改失败'))
+          setSale(r.sale)
+          setNotice(t('sale.swapSaved', '空闲让位：{state} · 阈值 {sec} 秒', {
+            state: r.sale?.swapIdleMs > 0 ? t('sale.on', '开') : t('sale.off', '关'),
+            sec: Math.round(Number(r.sale?.swapIdleMs ?? 0) / 1000),
+          }))
         })
       }
 
@@ -3367,6 +3398,21 @@ const [queueText, setQueueText] = React.useState('')
           h('button', { style: css.btn(false), disabled: busy, onClick: toggleAutoStart }, sale?.autoStart
             ? t('sale.autoStartOff', '关闭按需启动')
             : t('sale.autoStartOn', '开启按需启动')),
+        ),
+        h('div', { style: { ...css.mono, marginBottom: '6px' } },
+          t('sale.swapLine', '空闲让位：{state} · 客户请求另一个模型时，正占着显卡的模型空闲满 {sec} 秒才会被换下', {
+            state: sale?.swapIdleMs > 0 ? t('sale.on', '开') : t('sale.off', '关'),
+            sec: Math.round(Number(sale?.swapIdleMs ?? 0) / 1000),
+          }),
+        ),
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px' } },
+          h('input', {
+            style: { ...css.tierInput, width: '90px' },
+            placeholder: t('sale.swapPlaceholder', '秒，0=不换'),
+            value: swapSec,
+            onChange: (event) => setSwapSec(event.target.value),
+          }),
+          h('button', { style: css.btn(false), disabled: busy, onClick: saveSwap }, t('sale.saveSwap', '保存让位阈值')),
         ),
         h('div', { style: { ...css.mono, marginBottom: '6px' } },
           sale?.restart?.stopped?.id
