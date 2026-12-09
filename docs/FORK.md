@@ -195,6 +195,7 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 邮箱只存 `sha256` 摘要（`trialEmailKey`），登记表里没有地址原文：一张试用名单不该变成一张通讯录。
 - `X-Forwarded-For` 是客户端自己写的，默认**不采信**（`saleTrustProxy: false`）。挂在反代后面必须显式打开，否则所有客户共用反代的 IP，第一个试用的人就把后面的全挡住了——反过来，不设这个开关就采信，等于白送绕过。
 - 关闭时 `POST /v1/trial` 回 403 `trial_disabled`，`GET` 仍能读到条款（`enabled: false`），前端可以先问再显示按钮。
+- 顺带补了 `/account` 客户自查页：客户粘密钥就能看到余额、周期额度、日额度、累计调用，不必先会写代码。
 - 顺带补了销售端口的根路径落地页：客户把地址贴进浏览器看到的是价目表和 curl 示例，而不是 `404 unknown_route`。
 - 实测（`trial-e2e.mjs`）：`GET_OFF 200 false` → `POST_DISABLED 403 trial_disabled` → `SET true` → `BAD_EMAIL 400` / `BAD_JSON 400` → `ISSUED 200 sk-p_Wy… 5 0.000007 3` → `TRIAL_CALL 200` → `EMAIL_USED 409 trial_email_used` / `IP_USED 429 trial_ip_used` → `LANDING 200 true true true` → `AFTER_RESET 200` → `CLOSED 403 trial_disabled`。
 - 纯函数 `trialBlocked(trials, ip, emailKey, now, perIpMs)` 先查邮箱再查地址：同一个人重领应当读到「邮箱已领过」，而不是含糊的「今天领过了」。

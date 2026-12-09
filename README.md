@@ -305,6 +305,7 @@ curl http://<你的地址>:8890/v1/chat/completions \
 | 日额度 | `dailyQuota` 按本地日历日自动归零，超了回 403 `daily_quota_exhausted`；`/v1/me` 能看到 `daily_spent` / `daily_day` |
 | 试用 | `POST /v1/trial {"email"}` 自助领密钥（一邮箱一次、一地址一天一次），`GET /v1/trial` 看条款；面板一个开关 |
 | 落地页 | 浏览器打开销售端口根路径就是价目表 + 调用示例，不再是 404 |
+| 客户自查 | `GET /account` 粘密钥看余额、额度、累计调用，不用写代码 |
 | 导出 | 「导出流水 CSV」按钮，字段与 `sale-ledger.jsonl` 一致；含逗号的客户名按 RFC 4180 加引号 |
 | CORS | 允许任意来源与 `OPTIONS` 预检，浏览器里直接调也行 |
 | 重启 | `saleEnabled` 与密钥表都存在模型库里，客户端重启后代理自动回来 |

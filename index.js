@@ -2202,6 +2202,11 @@ export function apply(ctx, config = {}) {
       return
     }
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    if (req.method === 'GET' && (url.pathname === '/account' || url.pathname === '/v1/account')) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' })
+      res.end(saleAccountPage())
+      return
+    }
     // A browser pointed at the sale port should see the offer, not a 404.
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
       const page = saleLanding(load())
@@ -2365,6 +2370,42 @@ export function apply(ctx, config = {}) {
       '<p>余额与额度：<code>GET /v1/me</code>，带同一把密钥。</p>',
     ].join('\n')
   }
+
+  /**
+   * A page where a customer pastes their key and sees the balance without
+   * writing any code. The key stays in the browser: it is only used for a
+   * same-origin fetch to /v1/me.
+   */
+  const saleAccountPage = () => [
+    '<!doctype html><meta charset="utf-8"><title>我的额度 · Lain42</title>',
+    '<style>body{font:15px/1.6 system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 20px;color:#111}',
+    'input{width:100%;padding:8px;font:inherit;border:1px solid #d4d4d8;border-radius:6px}',
+    'button{margin-top:10px;padding:8px 16px;font:inherit;border:0;border-radius:6px;background:#18181b;color:#fff;cursor:pointer}',
+    'table{border-collapse:collapse;width:100%;margin-top:16px}td,th{border-bottom:1px solid #e4e4e7;padding:6px 8px;text-align:left}',
+    '.muted{color:#71717a}.err{color:#b91c1c}</style>',
+    '<h1>我的额度</h1><p class="muted">粘贴你的 <code>sk-</code> 密钥，只在本页内存里用，不会发往别处。</p>',
+    '<input id="key" placeholder="sk-..." autocomplete="off">',
+    '<button id="go">查询</button><div id="out"></div>',
+    '<script>',
+    'const out = document.getElementById("out")',
+    'document.getElementById("go").onclick = async () => {',
+    '  const key = document.getElementById("key").value.trim()',
+    '  if (!key) return',
+    '  out.innerHTML = "<p class=muted>查询中…</p>"',
+    '  try {',
+    '    const res = await fetch("/v1/me", { headers: { authorization: "Bearer " + key } })',
+    '    const data = await res.json()',
+    '    if (!res.ok) { out.innerHTML = `<p class=err>${data.error || res.status}</p>`; return }',
+    '    const fmt = (v) => (v === null || v === undefined ? "不限" : Number(v).toFixed(6))',
+    '    out.innerHTML = "<table>" + [',
+    '      ["客户", data.label], ["余额", fmt(data.credits)], ["周期额度", fmt(data.quota)], ["本周期已用", fmt(data.spent)],',
+    '      ["日额度", fmt(data.daily_quota)], ["今日已用", fmt(data.daily_spent)], ["每分钟上限", data.rpm || "不限"],',
+    '      ["累计调用", data.requests], ["tokens 入/出", (data.tokens || [0, 0]).join(" / ")],',
+    '    ].map(([k, v]) => `<tr><th>${k}</th><td>${v === null || v === undefined ? "-" : v}</td></tr>`).join("") + "</table>"',
+    '  } catch (error) { out.innerHTML = `<p class=err>${error.message}</p>` }',
+    '}',
+    '</script>',
+  ].join('\n')
 
   const trialCfg = (state) => {
     const saved = state.saleTrial && typeof state.saleTrial === 'object' ? state.saleTrial : {}
