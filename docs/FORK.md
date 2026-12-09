@@ -374,6 +374,15 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 5. 报告可下载为 `.md`（浏览器端 Blob，不经过宿主），因为粘贴板会被聊天工具折行、被工单系统转义。
 6. `tailLog` 现在只读文件末尾 `maxBytes`（`handle.read` + offset），不再把整份日志读进内存：一个跑了整周的 `server-*.log` 可能是几百 MB。窗口起点落在行中间时丢掉第一段残行，否则报告里会出现半行日志和半个 UTF-8 字符。
 
+### 按需启动：冷模型也能接客，但不抢显卡
+
+- 售卖链路上「模型没跑」是常态而不是异常：卖家不可能一直坐在面板前点启动。`salePick` 从同步改成 `async`，命中冷模型时 `await start(state, id)`（等 `/health` 就绪），再转发这一次调用；调用方 `req.on('end')` 相应改成 `async`。
+- `saleStarts` 是 `Map<modelId, Promise>`：两个客户同时点同一个冷模型时只加载一次，第二个请求等同一个 Promise 而不是把第二个 llama-server 挤到同一个端口上。
+- 显卡被占时**拒绝**而不是抢占：`start()` 为了让用户拿到想用的模型会 kill 掉在跑的模型，那是「人点按钮」的语义。放到售卖链路上等于陌生人的请求掐断另一个人正在读的流，所以 `running.size > 0` 直接 `503 gpu_busy`。
+- 区分三个「不给你用」：`404 model_not_found`（没登记）、`503 no_model_running`（登记了但停着，文案带「或开启按需启动」）、`503 gpu_busy`（别人在用显卡）。客户据此知道该改名、该等、还是该找卖家。
+- 默认关闭（`saleAutoStart: false`）：冷启动要读几 GB 权重，卖家可能有意让 GPU 空着。面板「售卖」标签一行开关，`saleAutoStartSet` 落 `state.saleAutoStart`，state 值压过 `cfg.saleAutoStart`。
+- 上游 401 不再透传：llama-server 只接受插件持有的密钥，透传等于告诉客户「你的密钥错了」。改为 `502 upstream_auth` +「卖家侧配置问题」。
+- 验证：`autostart-e2e.mjs`（假上游）→ `COLD_OFF 503 no_model_running` → 开 → `COLD_STARTED 200`、`RUNNING_AFTER ["m_a"]` → 再点第二个冷模型 `GPU_BUSY 503 gpu_busy` → 拼错名字 `UNKNOWN 404`；`node --test test/` 54 条仍全绿。
 ### 余额耗尽时，那句话由卖家写
 
 - 402 的 `message` 是客户唯一会读的收款说明，硬编码「请联系管理员」等于把客户晾在原地。导出纯函数 `saleBrokeHint(balance, topupNote)` 负责这句话，`saleTopupSet` 落 `state.saleTopupNote`，`topupNoteOf(state)` 让 state 值压过 `cfg.saleTopupNote`。

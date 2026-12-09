@@ -45,6 +45,8 @@
         saleTrustProxy: false
         # 客户余额不足（402）与 /account 页展示的充值方式，例如「微信转账 30 元并备注密钥前缀」。留空则提示联系卖家。
         saleTopupNote: ''
+        # 客户请求一个停着的模型时自动加载（显卡被别的模型占着则返回 503 gpu_busy）。
+        saleAutoStart: false
         threads: 8
         startupTimeoutMs: 180000
         # 是否自动挂载同目录的视觉投影器（mmproj）。

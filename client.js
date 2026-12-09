@@ -1888,6 +1888,15 @@ window.__ModuleLoader__.load({
         })
       }
 
+      const toggleAutoStart = () => {
+        setBusy(true)
+        void call({ op: 'saleAutoStartSet', enabled: !sale?.autoStart }).then((r) => {
+          setBusy(false)
+          if (r.ok) setSale(r.sale)
+          else setNotice(r.error ?? '修改失败')
+        })
+      }
+
       const saveSaleNote = () => {
         setBusy(true)
         void call({ op: 'saleTopupSet', note: saleNote }).then((r) => {
@@ -2124,6 +2133,12 @@ window.__ModuleLoader__.load({
             disabled: busy || pricing.input === '' || pricing.output === '',
             onClick: savePricing,
           }, '改价'),
+        ),
+        h('div', { style: { ...css.mono, marginBottom: '6px' } },
+          `按需启动：${sale?.autoStart ? '开' : '关'} · 客户请求一个停着的模型时自动加载（显卡被别的模型占着就返回 503 gpu_busy）`,
+        ),
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px' } },
+          h('button', { style: css.btn(false), disabled: busy, onClick: toggleAutoStart }, sale?.autoStart ? '关闭按需启动' : '开启按需启动'),
         ),
         h('div', { style: { ...css.mono, marginBottom: '6px' } },
           `试用：${sale?.trial?.enabled ? '开放' : '关闭'} · 已发 ${sale?.trial?.issued ?? 0} 把 · 每把送 ${sale?.trial?.credits ?? 0.5} 积分（日上限 ${sale?.trial?.dailyQuota ?? 0.1} · ${sale?.trial?.rpm ?? 5} 次/分）`,

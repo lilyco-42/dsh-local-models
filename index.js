@@ -165,6 +165,7 @@ const DEFAULTS = {
   // real client from X-Forwarded-For instead of every caller sharing one IP.
   saleTrustProxy: false,
   saleTopupNote: '',
+  saleAutoStart: false,
   threads: 8,
   startupTimeoutMs: 180000,
   // Attach a matching vision projector automatically. It costs the same VRAM
@@ -2405,18 +2406,64 @@ const saleInflight = new Map()
     return allow.some((name) => names.includes(name))
   }
 
-  const salePick = (state, entry, wanted) => {
+  const saleAutoStartOn = (state) => Boolean(state.saleAutoStart ?? cfg.saleAutoStart)
+
+  // Two customers asking for the same cold model should wait for one load, not
+  // race two llama-server processes onto the same port.
+  const saleStarts = new Map()
+  const saleStartModel = (state, model) => {
+    const pending = saleStarts.get(model.id)
+    if (pending) return pending
+    const task = start(state, model.id).finally(() => saleStarts.delete(model.id))
+    saleStarts.set(model.id, task)
+    return task
+  }
+
+  const saleNoModel = (wanted) => ({
+    error: {
+      status: 503,
+      code: 'no_model_running',
+      message: wanted
+        ? '模型 ' + wanted + ' 还没启动；等卖家启动，或开启「按需启动」'
+        : '名下的模型都还没启动',
+    },
+  })
+
+  /** Resolving may load a model, so this is async: the answer waits for it. */
+  const salePick = async (state, entry, wanted) => {
+    pruneRunning()
     const live = state.models.filter((m) => running.has(m.id))
     const named = (m) => [m.id, m.name, 'local/' + m.id, 'local/' + m.name].includes(wanted)
-    if (wanted) {
-      const target = live.find(named)
-      if (!target) return { error: { status: 404, code: 'model_not_found', message: '没有在跑的模型 ' + wanted } }
-      if (!saleAllowed(entry, target)) return { error: { status: 403, code: 'model_not_allowed', message: '这个密钥不能调用 ' + wanted } }
-      return { model: target }
+    if (!wanted) {
+      const allowed = live.filter((m) => saleAllowed(entry, m))
+      if (!allowed.length) return saleNoModel('')
+      return { model: allowed[0] }
     }
-    const allowed = live.filter((m) => saleAllowed(entry, m))
-    if (!allowed.length) return { error: { status: 503, code: 'no_model_running', message: '名下的模型都还没启动' } }
-    return { model: allowed[0] }
+    const hot = live.find(named)
+    if (hot) {
+      if (!saleAllowed(entry, hot)) return { error: { status: 403, code: 'model_not_allowed', message: '这个密钥不能调用 ' + wanted } }
+      return { model: hot }
+    }
+    const cold = state.models.find(named)
+    if (!cold) return { error: { status: 404, code: 'model_not_found', message: '没有这个模型 ' + wanted } }
+    if (!saleAllowed(entry, cold)) return { error: { status: 403, code: 'model_not_allowed', message: '这个密钥不能调用 ' + wanted } }
+    if (!saleAutoStartOn(state)) return saleNoModel(wanted)
+    // Loading one model displaces whichever is running: fine for one seller
+    // clicking buttons, wrong to do under a live customer's stream.
+    if (running.size) {
+      return {
+        error: {
+          status: 503,
+          code: 'gpu_busy',
+          message: '已有模型在用显卡，无法按需启动 ' + wanted + '；等它空闲或由卖家切换',
+        },
+      }
+    }
+    const started = await saleStartModel(state, cold)
+    if (!started.ok) {
+      return { error: { status: 503, code: 'model_start_failed', message: '按需启动失败：' + (started.error ?? '未知原因') } }
+    }
+    return { model: state.models.find((m) => m.id === cold.id) ?? cold }
   }
 
   /** Rate-limit state as headers: a client can back off without guessing. */
@@ -2541,6 +2588,17 @@ const saleInflight = new Map()
           // is not billed. Settling would charge for a body that was dropped.
           if (gone) return
           const body = Buffer.concat(chunks)
+          // llama-server rejecting the plugin's own key is a seller-side
+          // misconfiguration; passing the 401 through blames the customer.
+          if (up.statusCode === 401) {
+            return saleSend(res, 502, {
+              error: {
+                type: 'api_error',
+                code: 'upstream_auth',
+                message: '本机 llama-server 拒绝了插件持有的密钥（卖家侧配置问题），不是你的密钥问题',
+              },
+            })
+          }
           // A rejected call was not a served one: only 2xx counts as usage.
           const billed = (up.statusCode ?? 500) < 400
             ? saleSettle(auth.digest, requestBody, body.toString('utf8'))
@@ -2734,7 +2792,7 @@ const saleInflight = new Map()
       }
       chunks.push(chunk)
     })
-    req.on('end', () => {
+    req.on('end', async () => {
       if (stopped) return
       const requestBody = Buffer.concat(chunks).toString('utf8')
       let payload = {}
@@ -2743,7 +2801,7 @@ const saleInflight = new Map()
       } catch {
         return saleError(res, { status: 400, code: 'bad_json', message: '请求体不是 JSON' })
       }
-      const picked = salePick(auth.state, auth.entry, typeof payload.model === 'string' ? payload.model : '')
+      const picked = await salePick(auth.state, auth.entry, typeof payload.model === 'string' ? payload.model : '')
       if (picked.error) return saleError(res, picked.error)
       saleForward(req, res, url, auth, requestBody, picked.model)
     })
@@ -2826,6 +2884,7 @@ const saleInflight = new Map()
         '<tr><td><code>too_large</code></td><td>413</td><td>请求体超过卖家设定的上限</td></tr>' +
         '<tr><td><code>rate_limited</code> / <code>too_many_inflight</code></td><td>429</td><td>超出每分钟次数或在途请求上限</td></tr>' +
         '<tr><td><code>upstream_timeout</code></td><td>504</td><td>模型在超时时间内没有回应</td></tr>' +
+        '<tr><td><code>upstream_auth</code></td><td>502</td><td>本机模型拒绝了插件持有的密钥（卖家侧问题，不是你的密钥）</td></tr>' +
       '</table>',
     ].join('\n')
   }
@@ -2965,6 +3024,7 @@ const saleInflight = new Map()
       publicUrl: state.salePublicUrl || cfg.salePublicUrl || '',
       pricing: salePrice(state),
       topupNote: state.saleTopupNote ?? cfg.saleTopupNote ?? '',
+      autoStart: saleAutoStartOn(state),
       keys: saleKeys(state).map(saleView),
       topups: (Array.isArray(state.saleTopups) ? state.saleTopups : []).slice(-20).reverse(),
       // What /v1/models will answer, so the panel can show the same list.
@@ -4260,6 +4320,14 @@ const saleInflight = new Map()
           entry.dailySpent = 0
           entry.dailyDay = saleDayKey()
         }
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
+
+      // Load a stopped model on demand for a paying call.
+      case 'saleAutoStartSet': {
+        const state = load()
+        state.saleAutoStart = Boolean(args.enabled)
         save(state)
         return { ok: true, sale: saleState() }
       }
