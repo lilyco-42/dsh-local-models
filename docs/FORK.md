@@ -188,6 +188,14 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 面板：模型列表为空时，「添加本地模型」下面多一个「一键试用（自动装运行时 + 下载 Qwen3-0.6B + 启动）」，运行中显示阶段与字节；失败显示宿主原话。
 - 实测（AMD 780M / Vulkan / 临时 DSH_HOME）：`status.provider.ok = true` → quickstart 下载 396,705,472 字节 → `stage=done「完成：模型已启动并接入模型选择器」` → `running[0].port=8500` → `/health {"status":"ok"}` → provider 只有一条 `local-m-b906275f-…`。把假 ctx 的配置编辑器换成没有 `llm-pi-ai` 行的版本后：`provider = {ok:false, error:"宿主里没有 llm-pi-ai 配置行…"}`、`providerIssues = {"m_b906275f-…":"找不到 llm-pi-ai 配置行，无法自动注册"}`。
 - 教训：后台任务的「完成」必须定义成调用方能依赖的状态（文件在盘上**且**已登记），否则任何 watcher 都会和它抢同一个写入。
+### 售卖代理只转发四个路由（白名单，不是透传）
+
+- `SALE_ROUTES`（导出常量，`Object.freeze`）只含 `/v1/chat/completions`、`/v1/completions`、`/v1/embeddings`、`/v1/responses`；`saleRouteOf(pathname)` 查表，查不到直接 404 `unknown_route`。
+- 为什么不写成正则透传：llama-server 还有 `/props`、`/metrics`、`/slots`、`/health` 这类运维端点，正则一放宽、或者上游哪天新增一条路由，客户就顺手看到了本该只属于本机的东西。白名单的默认值是「拒绝」。
+- 上游卡死也不再吊着客户：`saleTimeoutMs`（默认 300000）到点回 504 `upstream_timeout`，并 `destroy()` 掉上游请求。实测把超时设成 150ms、上游故意慢 1200ms，客户端 165ms 拿到 504。
+- 请求体上限 `saleMaxBodyMb`（默认 32）跟 `docs/PUBLIC-SALE.md` 里要求反代放行的 32MB 对齐——之前硬编码 8MB，等于反代放行的请求到这里被自己拒掉。
+- 被拒的请求不计费也不进流水：`LEDGER_AFTER {"ok":true,"entries":[],"total":0}`。
+
 ### 客户走势：一行看清谁在突然放量
 
 - `saleReport` 的 `top[]` 每项多一个 `days: [{date, credits}]`，只含有数据的日期（不补零，补零要靠日历，容易把时区算歪）；

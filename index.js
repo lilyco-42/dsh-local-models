@@ -37,6 +37,20 @@ export { runtimeAssetName, runtimeAssetPattern }
  * A key with a period quota stops once its spend reaches it, even when the
  * balance still has room. Pure so the rule is testable without a server.
  */
+/**
+ * The only paths the sale proxy forwards. A whitelist, not a passthrough:
+ * llama-server grows helper routes (/props, /metrics, /slots) that customers
+ * must never reach, and a new one would otherwise be exposed by default.
+ */
+export const SALE_ROUTES = Object.freeze({
+  '/v1/chat/completions': 'chat',
+  '/v1/completions': 'chat',
+  '/v1/embeddings': 'embeddings',
+  '/v1/responses': 'chat',
+})
+
+export const saleRouteOf = (pathname) => SALE_ROUTES[String(pathname ?? '')] ?? ''
+
 export const saleQuotaReached = (entry) => {
   if (!entry || entry.quota == null) return false
   return Number(entry.spent ?? 0) >= Number(entry.quota)
@@ -1998,7 +2012,16 @@ export function apply(ctx, config = {}) {
         })
       },
     )
+    // A wedged model would otherwise hold the customer's socket open forever.
+    const timeoutMs = Number(cfg.saleTimeoutMs ?? 300000)
+    upstream.setTimeout(timeoutMs, () => {
+      if (!res.writableEnded && !res.headersSent) {
+        saleSend(res, 504, { error: { type: 'api_error', code: 'upstream_timeout', message: '上游 ' + timeoutMs + 'ms 内没有响应' } })
+      }
+      upstream.destroy()
+    })
     upstream.on('error', (error) => {
+      if (res.writableEnded) return
       if (!res.headersSent) saleSend(res, 502, { error: { type: 'api_error', code: 'upstream_failed', message: '转发失败：' + error.message } })
       else res.end()
     })
@@ -2066,7 +2089,7 @@ export function apply(ctx, config = {}) {
       return
     }
 
-    if (req.method !== 'POST' || !/^\/v1\/(chat\/completions|completions|embeddings|responses)$/.test(url.pathname)) {
+    if (req.method !== 'POST' || !saleRouteOf(url.pathname)) {
       return saleError(res, { status: 404, code: 'unknown_route', message: '不支持的路径 ' + url.pathname })
     }
 
@@ -2076,9 +2099,11 @@ export function apply(ctx, config = {}) {
     req.on('data', (chunk) => {
       if (stopped) return
       size += chunk.length
-      if (size > 8 * 1024 * 1024) {
+      // Matches what a reverse proxy is told to allow; a smaller cap here would
+      // reject requests the proxy happily accepted.
+      if (size > Number(cfg.saleMaxBodyMb ?? 32) * 1024 * 1024) {
         stopped = true
-        saleError(res, { status: 413, code: 'too_large', message: '请求体超过 8 MB' })
+        saleError(res, { status: 413, code: 'too_large', message: '请求体超过 ' + Number(cfg.saleMaxBodyMb ?? 32) + ' MB' })
         return
       }
       chunks.push(chunk)

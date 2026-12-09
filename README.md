@@ -300,6 +300,7 @@ curl http://<你的地址>:8890/v1/chat/completions \
 | 公网 | 反代到 `salePort` 并在面板填「对外地址」，接入说明就会印 https 入口；做法见 [docs/PUBLIC-SALE.md](docs/PUBLIC-SALE.md) |
 | 说明 | 建好密钥后自动出现「客户接入说明」，含 BASE_URL / API_KEY / 一行 curl / 价格，点「复制说明」直接发微信 |
 | 走势 | 前三名客户各一行 `老王 ▁▂▅█ 0.002100 积分`，按天花费画成迷你柱；数据来自 `saleReport.top[].days` |
+| 超时 | 「上游 300 秒无响应回 504」，配置项 `saleTimeoutMs`；请求体上限 `saleMaxBodyMb`（默认 32） |
 | 导出 | 「导出流水 CSV」按钮，字段与 `sale-ledger.jsonl` 一致；含逗号的客户名按 RFC 4180 加引号 |
 | CORS | 允许任意来源与 `OPTIONS` 预检，浏览器里直接调也行 |
 | 重启 | `saleEnabled` 与密钥表都存在模型库里，客户端重启后代理自动回来 |
