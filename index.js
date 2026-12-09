@@ -56,6 +56,24 @@ export const saleQuotaReached = (entry) => {
   return Number(entry.spent ?? 0) >= Number(entry.quota)
 }
 
+/** Local calendar day, so a quota resets at the seller's midnight, not UTC's. */
+export const saleDayKey = (at = new Date()) => {
+  const d = at instanceof Date ? at : new Date(at)
+  const pad = (n) => String(n).padStart(2, '0')
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
+}
+
+/**
+ * A stale day never blocks: the counter is meant to reset, and the caller rolls
+ * it over on the next call. Checking `dailyDay` here keeps the pure function
+ * honest instead of relying on that side effect having happened first.
+ */
+export const saleDailyReached = (entry, day) => {
+  if (!entry || entry.dailyQuota == null) return false
+  if ((entry.dailyDay ?? '') !== day) return false
+  return Number(entry.dailySpent ?? 0) >= Number(entry.dailyQuota)
+}
+
 export const saleCost = (promptTokens, completionTokens, inputPerM, outputPerM) =>
   Number(((Number(promptTokens) * Number(inputPerM) + Number(completionTokens) * Number(outputPerM)) / 1e6).toFixed(6))
 
@@ -1779,9 +1797,13 @@ export function apply(ctx, config = {}) {
     completionTokens: entry.completionTokens ?? 0,
     // null means the key is not metered: it may call without a balance.
     credits: entry.credits ?? null,
-    // Monthly cap measured on spend, independent of the balance.
+    // Spend cap per billing period; /saleKeyReset clears it.
     quota: entry.quota ?? null,
     spent: Number(entry.spent ?? 0),
+    // Spend cap per calendar day, rolled over automatically.
+    dailyQuota: entry.dailyQuota ?? null,
+    dailySpent: Number(entry.dailySpent ?? 0),
+    dailyDay: entry.dailyDay ?? null,
     rpm: entry.rpm ?? 0,
     inputPerM: entry.inputPerM ?? null,
     outputPerM: entry.outputPerM ?? null,
@@ -1842,6 +1864,12 @@ export function apply(ctx, config = {}) {
       entry.completionTokens = (entry.completionTokens ?? 0) + completionTokens
       entry.lastCost = cost
       entry.spent = Number((Number(entry.spent ?? 0) + cost).toFixed(6))
+      const day = saleDayKey()
+      if (entry.dailyDay !== day) {
+        entry.dailyDay = day
+        entry.dailySpent = 0
+      }
+      entry.dailySpent = Number((Number(entry.dailySpent ?? 0) + cost).toFixed(6))
       entry.lastUsedAt = new Date().toISOString()
       if (entry.credits != null) entry.credits = Number((Number(entry.credits) - cost).toFixed(6))
       writeLedger({
@@ -1896,6 +1924,20 @@ export function apply(ctx, config = {}) {
       if (hits.length >= rpm) return { error: { status: 429, code: 'rate_limited', message: '超过每分钟 ' + rpm + ' 次限制' } }
       hits.push(now)
       saleHits.set(digest, hits)
+    }
+
+    // A new local day resets the daily counter before anything reads it, and
+    // the rollover is persisted even for a soft call so /v1/me never shows a
+    // yesterday total.
+    const day = saleDayKey()
+    if (entry.dailyQuota != null && entry.dailyDay !== day) {
+      entry.dailyDay = day
+      entry.dailySpent = 0
+      save(state)
+    }
+
+    if (!soft && saleDailyReached(entry, day)) {
+      return { error: { status: 403, code: 'daily_quota_exhausted', message: '今日额度已用完（' + Number(entry.dailySpent ?? 0).toFixed(6) + ' / ' + Number(entry.dailyQuota).toFixed(6) + ' 积分），明日自动恢复' } }
     }
 
     if (!soft && saleQuotaReached(entry)) {
@@ -2099,6 +2141,13 @@ export function apply(ctx, config = {}) {
         prompt_tokens: view.promptTokens,
         completion_tokens: view.completionTokens,
         last_cost: view.lastCost,
+        // Caps are reported next to the counters they measure, so a client can
+        // tell "out of balance" from "out of today's quota" without docs.
+        quota: view.quota,
+        spent: view.spent,
+        daily_quota: view.dailyQuota,
+        daily_spent: view.dailySpent,
+        daily_day: view.dailyDay,
         models: view.models,
         pricing: salePrice(auth.state),
       }))
@@ -3276,6 +3325,10 @@ export function apply(ctx, config = {}) {
           // Spend cap per billing period; /saleKeyReset clears it.
           quota: Number.isFinite(Number(args.quota)) && Number(args.quota) > 0 ? Number(args.quota) : null,
           spent: 0,
+          // Spend cap per calendar day; rolls over on its own at local midnight.
+          dailyQuota: Number.isFinite(Number(args.dailyQuota)) && Number(args.dailyQuota) > 0 ? Number(args.dailyQuota) : null,
+          dailySpent: 0,
+          dailyDay: saleDayKey(),
           rpm: Number.isFinite(Number(args.rpm)) && Number(args.rpm) > 0 ? Math.floor(Number(args.rpm)) : 0,
           inputPerM: Number.isFinite(Number(args.inputPerM)) ? Number(args.inputPerM) : null,
           outputPerM: Number.isFinite(Number(args.outputPerM)) ? Number(args.outputPerM) : null,
@@ -3423,6 +3476,28 @@ export function apply(ctx, config = {}) {
         const entry = saleKeys(state).find((k) => k.id === args.id)
         if (!entry) return { ok: false, error: '找不到这个密钥' }
         entry.spent = 0
+        entry.dailySpent = 0
+        entry.dailyDay = saleDayKey()
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
+
+      // Set or clear the caps without reissuing the key: pass null to remove.
+      case 'saleKeyQuota': {
+        const state = load()
+        const entry = saleKeys(state).find((k) => k.id === args.id)
+        if (!entry) return { ok: false, error: '找不到这个密钥' }
+        const cap = (value) => {
+          if (value == null || value === '') return null
+          const n = Number(value)
+          return Number.isFinite(n) && n > 0 ? n : null
+        }
+        if ('quota' in args) entry.quota = cap(args.quota)
+        if ('dailyQuota' in args) {
+          entry.dailyQuota = cap(args.dailyQuota)
+          entry.dailySpent = 0
+          entry.dailyDay = saleDayKey()
+        }
         save(state)
         return { ok: true, sale: saleState() }
       }

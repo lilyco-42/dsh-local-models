@@ -188,6 +188,16 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 面板：模型列表为空时，「添加本地模型」下面多一个「一键试用（自动装运行时 + 下载 Qwen3-0.6B + 启动）」，运行中显示阶段与字节；失败显示宿主原话。
 - 实测（AMD 780M / Vulkan / 临时 DSH_HOME）：`status.provider.ok = true` → quickstart 下载 396,705,472 字节 → `stage=done「完成：模型已启动并接入模型选择器」` → `running[0].port=8500` → `/health {"status":"ok"}` → provider 只有一条 `local-m-b906275f-…`。把假 ctx 的配置编辑器换成没有 `llm-pi-ai` 行的版本后：`provider = {ok:false, error:"宿主里没有 llm-pi-ai 配置行…"}`、`providerIssues = {"m_b906275f-…":"找不到 llm-pi-ai 配置行，无法自动注册"}`。
 - 教训：后台任务的「完成」必须定义成调用方能依赖的状态（文件在盘上**且**已登记），否则任何 watcher 都会和它抢同一个写入。
+### 日额度：按本地日历日自己归零
+
+- 只有「累计额度」不够用：小客户按天买，卖方得每天手动点一次「归零」，忘一天就少收一天的钱。
+- `dailyQuota` 与周期额度并存，判定顺序是 `rpm → 日额度 → 周期额度 → 余额`。都靠前的先拦，是因为越便宜的拒绝越该先发生：限流零成本、日额度只读一个整数、余额要算钱。
+- 归零不需要定时器：`saleDayKey()` 取本地日历日（`2026-12-09`），授权和计费时各看一眼 `dailyDay`，不是今天就把 `dailySpent` 清零。没有后台任务，进程随时被杀也不丢。
+- 纯函数 `saleDailyReached(entry, day)` 对「昨天超支」明确返回 false——不依赖那个副作用先跑过，否则重启后的第一个请求会被昨天的账挡住。
+- 时区用本地日历日而不是 UTC：卖家在东八区，UTC 零点归零等于早上八点突然断客户。
+- 实测（`daily-e2e.mjs`，假上游每次 5/7 tokens、输出价 1e6 让 1 token = 1 积分）：`CREATED 0.000007 0 2026-12-09` → `FIRST 200` → `SPENT_AFTER_FIRST 7` → `DAILY_BLOCK 403 daily_quota_exhausted` → 把 `dailyDay` 改成 `2000-01-01` 且塞进 `dailySpent: 5` → `NEXT_DAY 200 dailySpent=7`（是 7 不是 12，昨天的 5 被扔掉）→ `ME 200 {"daily_quota":0.000007,"daily_spent":7,"daily_day":"2026-12-09"}` → `CLEARED true` → `NO_DAILY_CAP 200 200`。
+- `saleKeyQuota` 可以只改额度不发新密钥（`dailyQuota: null` 清掉），面板建密钥时多一个「日额度」输入框，密钥行显示「今日 x / y 积分（日期）」。
+
 ### 客户挂断：别让 GPU 为一个没人看的回答烧钱
 
 - 客户断开时 Node 只会在 `res` 上发 `close`，模型进程完全不知道——它会继续把 4000 个 token 生成完，密钥照扣。这不是理论问题：一次误杀的 `curl` 就够。

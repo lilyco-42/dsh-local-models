@@ -1652,6 +1652,7 @@ window.__ModuleLoader__.load({
       const [credits, setCredits] = React.useState('')
       const [rpm, setRpm] = React.useState('')
       const [quota, setQuota] = React.useState('')
+      const [daily, setDaily] = React.useState('')
       const [invite, setInvite] = React.useState(null)
       const [publicUrl, setPublicUrl] = React.useState('')
       const [fresh, setFresh] = React.useState(null)
@@ -1701,7 +1702,9 @@ window.__ModuleLoader__.load({
         const limit = rpm.trim() === '' ? 0 : Number(rpm)
         // Spend cap for one billing period; reset by 「归零」 when the period rolls over.
         const periodQuota = quota.trim() === '' ? null : Number(quota)
-        void call({ op: 'saleKeyCreate', label, credits: balanceCap, rpm: limit, quota: periodQuota }).then((r) => {
+        // Spend cap per day: the plugin rolls it over itself at local midnight.
+        const dayQuota = daily.trim() === '' ? null : Number(daily)
+        void call({ op: 'saleKeyCreate', label, credits: balanceCap, rpm: limit, quota: periodQuota, dailyQuota: dayQuota }).then((r) => {
           setBusy(false)
           if (!r.ok) return setNotice(r.error ?? '创建失败')
           setSale(r.sale)
@@ -1710,6 +1713,7 @@ window.__ModuleLoader__.load({
           setCredits('')
           setRpm('')
           setQuota('')
+          setDaily('')
         })
       }
 
@@ -1854,7 +1858,10 @@ window.__ModuleLoader__.load({
               : '',
             entry.quota == null
               ? ''
-              : ` · 本周期 ${Number(entry.spent ?? 0).toFixed(6)} / ${Number(entry.quota).toFixed(6)} 积分`
+              : ` · 本周期 ${Number(entry.spent ?? 0).toFixed(6)} / ${Number(entry.quota).toFixed(6)} 积分`,
+            entry.dailyQuota == null
+              ? ''
+              : ` · 今日 ${Number(entry.dailySpent ?? 0).toFixed(6)} / ${Number(entry.dailyQuota).toFixed(6)} 积分（${entry.dailyDay ?? ''}）`
           ].join('')),
         ),
         h('button', { style: css.btn(false), onClick: () => setInvite({ key: entry.prefix + '…', label: entry.label }) }, '说明'),
@@ -1956,6 +1963,12 @@ window.__ModuleLoader__.load({
             placeholder: '额度/周期，空=不限',
             onChange: (event) => setQuota(event.target.value),
             style: { ...css.tierInput, width: '130px' },
+          }),
+          h('input', {
+            value: daily,
+            placeholder: '日额度，空=不限',
+            onChange: (event) => setDaily(event.target.value),
+            style: { ...css.tierInput, width: '120px' },
           }),
           h('button', { style: css.btn(false), disabled: busy, onClick: create }, '新建密钥'),
         ),
