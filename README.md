@@ -138,6 +138,17 @@ config:
 
 上面一行是 profile 级别的（每次 `status` 都重新检查），下面一行是单个模型级别的（注册失败的原因留在宿主的 `providerIssues` 里）。两种情况都可以用卡片上的 `http://127.0.0.1:<port>/v1` 继续用。
 
+### 从 tarball 安装（离线 / 内网）
+
+`npm pack` 出来的包自带 `install.sh` 与 `tools/`，解开就能装，不需要 clone：
+
+```bash
+npm pack                      # → dsh-local-models-0.2.0.tgz
+tar -xzf dsh-local-models-0.2.0.tgz
+cd package && bash install.sh --profile "$DSH_HOME/profiles/desktop" -y
+```
+
+打包内容自查：`npm run check:pack`——它比对 `package.json` 的 `files` 与实际清单，缺 `install.sh`、`tools/connect-relay.mjs` 这类文件会直接失败（这两个都曾经因为不在 `files` 里而从包里消失）。模型权重、`models.json`、`sale-home-*` 沙箱目录与 `.bak-*` 备份也在禁止清单里。
 ### 手动安装
 
 自己准备 `llama-server`（[llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases)），或在 profile 里声明插件：

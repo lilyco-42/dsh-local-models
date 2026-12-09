@@ -493,3 +493,10 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 预检 `OPTIONS` 在鉴权之前处理：浏览器不会在预检里带 `Authorization`，放后面必然 401，跨域就永远调不通。没带 `Origin` 的 `OPTIONS` 仍回 204（健康检查工具会这么打）。
 - 不在清单里的来源，预检报 `403 cors_origin` 并说明是哪个来源——让客户知道该找卖家加白，而不是怀疑密钥。
 - `expose-headers` 显式列出计费与限速头：不写的话浏览器只暴露 6 个简单响应头，客户在 JS 里读不到自己花了多少。
+### 打包：`files` 名单漏一次，用户就少一个功能
+
+- 插件的分发形态是 tarball（`npm pack` 或本地 link）。npm 只打 `package.json` 的 `files` 里点名的东西，其余静默丢弃——`install.sh` 与 `tools/` 就这样从 0.1.0 的包里消失过：用户拿到压缩包，却没有一键安装脚本。
+- 所以 `files` 里显式列出 `install.sh` 与 `tools`，并且加了一个 `tools/check-pack.mjs`：它跑 `npm pack --dry-run --json` 拿真实清单，缺任何必需文件就退出 1。`npm run check:pack` 可用，`test/pack.test.mjs` 也用它。
+- 反向清单同样重要：`.gguf`、`.log`、`sale-home-*`、`cordis.patch.yml.bak-*` 一律不许进包。模型权重几个 GB，混进去一次就再也没人愿意发版。
+- `npm pack --dry-run --json` 的形状随 npm 版本变化（数组 vs 以包名为键的对象），解析两种都要兼容，否则自查脚本会在别人的机器上假绿。
+- 实测：解开 0.2.0 的 tarball，`bash install.sh --profile <沙箱 profile> --server-exe <runtime> --skip-deps -y` 写出依赖与配置块（yaml 校验通过），再用包里的 `index.js` 跑 `apply()`：`status ok / serverExeFound true`、`add` 拿到 8204 端口且 `canStart true`、市场 23 条。
