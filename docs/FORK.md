@@ -528,3 +528,12 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 必须用**流式**请求：非流式的账单在响应头里，测不到心跳与 SSE 转发；流式才覆盖「边收边发 + 末尾结算」这条真实路径。
 - 已知取舍：台账里会留一行 `自检（可删）` 并把那零点几个积分算进当日累计。抹掉它就得改台账语义（流水是审计证据，不能事后删），所以只在文案上说明。
 - 实测（工作区 `smoke-e2e.mjs` + `fake-llama-server.sh`）：`OFF_SMOKE ["售卖端口"]`、`NO_MODEL false ["true:售卖端口","false:模型在跑"]`、`SMOKE true credits 0.000049` 七步全绿、`TEMP_KEY_REMOVED true 0 0`、`LEDGER_LABEL 自检（可删） 5 7`。
+
+### 启动失败：把三千行日志翻成一句话
+
+- 用户的 llama-server 可能来自任何地方：自己编译的旧版、发行版仓库里的半旧版、面板下载的内置版。旧版遇到 `--reasoning` 这类新参数会直接 `unknown argument` 退出，而插件原来只回一句「exit code 1，详见日志」。
+- 新导出 `explainServerLog(text)`：按模式识别五类失败（参数不认 / 端口被占 / GPU 后端 / 内存 / 模型文件），返回 `{code, hint}`；认不出来就返回空，**不猜**。
+- `start()` 在失败分支读 `tailLog(logPath, 40)`，把 `hint`、`reason`、`logTail`（最后 1200 字符）一起返回；面板把 hint 接在原始错误后面显示。
+- 为什么是「附加」而不是「替换」：hint 是猜测，原始错误与日志路径是证据；用户把面板文字贴进 issue 时，两者都要在场。
+- 实测（工作区 `hint-e2e.mjs` + `fake-old-server.sh`，后者只打 `error: unknown argument: --reasoning` 然后 exit 1）：`OK false`、`REASON args`、`HINT 这个 llama-server 不认识插件给的参数（多半是版本太旧）…`、`LOGTAIL_HAS_FLAG true`。
+- 单测 `test/server-log.test.mjs` 7 条（五类 + 未知不猜 + 空输入不崩）。

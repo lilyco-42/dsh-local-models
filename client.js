@@ -563,7 +563,9 @@ window.__ModuleLoader__.load({
         void call({ op: 'start', id }).then((r) => {
           setBusyId(null)
           if (!r.ok) {
-            setNotice({ kind: 'error', text: r.error })
+            // The host reads the server log and names the failure; showing only
+            // "exit code 1" would send the user looking through 3000 lines.
+            setNotice({ kind: 'error', text: r.hint ? r.error + ' —— ' + r.hint : r.error })
             return
           }
           setNotice({
