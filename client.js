@@ -1849,6 +1849,7 @@ window.__ModuleLoader__.load({
           `计费：输入 ${price.input} 积分 / 百万 token，输出 ${price.output} 积分 / 百万 token（1 元 = 10 积分）。`,
           'OpenAI 兼容：base_url 填 BASE_URL、api_key 填 API_KEY，SDK 不用改。',
           '响应头 x-sale-credits 是本次花费、x-sale-balance 是剩余积分；GET /v1/me 查余额与用量。',
+          '有速率限制时，响应头 x-ratelimit-limit / x-ratelimit-remaining / x-ratelimit-reset 告诉你还能打多少、多久恢复；429 另带 retry-after。',
         ].join('\n')
       }
 

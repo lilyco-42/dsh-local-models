@@ -2038,6 +2038,15 @@ export function apply(ctx, config = {}) {
   }
 
   /** Credits per million tokens; a per-key override wins over the global price. */
+  /** A key may carry its own price; the global one is only the fallback. */
+  const saleKeyPrice = (entry, state) => {
+    const base = salePrice(state)
+    return {
+      input: Number(entry.inputPerM ?? base.input),
+      output: Number(entry.outputPerM ?? base.output),
+    }
+  }
+
   const salePrice = (state) => ({
     input: Number(state.salePricing?.input ?? 1.5),
     output: Number(state.salePricing?.output ?? 6),
@@ -2115,12 +2124,29 @@ export function apply(ctx, config = {}) {
     // Rate limit first: a flood costs nothing to reject and must not reach the
     // balance check, or a broken client would drain a funded key by retrying.
     const rpm = Number(entry.rpm ?? 0)
-    if (!soft && rpm > 0) {
+    let rate = null
+    if (rpm > 0) {
       const now = Date.now()
       const hits = (saleHits.get(digest) ?? []).filter((at) => now - at < 60000)
-      if (hits.length >= rpm) return { error: { status: 429, code: 'rate_limited', message: '超过每分钟 ' + rpm + ' 次限制' } }
-      hits.push(now)
-      saleHits.set(digest, hits)
+      // The window is a list of timestamps, so the reset is when the oldest
+      // one expires — not a fixed 60 s from now, which would move every call.
+      const resetMs = hits.length ? Math.max(0, hits[0] + 60000 - now) : 60000
+      if (!soft) {
+        if (hits.length >= rpm) {
+          return {
+            error: {
+              status: 429,
+              code: 'rate_limited',
+              message: '超过每分钟 ' + rpm + ' 次限制',
+              retryAfter: Math.max(1, Math.ceil(resetMs / 1000)),
+            },
+            rate: { limit: rpm, remaining: 0, resetMs },
+          }
+        }
+        hits.push(now)
+        saleHits.set(digest, hits)
+      }
+      rate = { limit: rpm, remaining: Math.max(0, rpm - hits.length), resetMs }
     }
 
     // A new local day resets the daily counter before anything reads it, and
@@ -2144,7 +2170,7 @@ export function apply(ctx, config = {}) {
     if (!soft && entry.credits != null && Number(entry.credits) <= 0) {
       return { error: { status: 402, code: 'insufficient_credits', message: '余额不足：' + Number(entry.credits).toFixed(6) + ' 积分' } }
     }
-    return { entry, state, digest }
+    return { entry, state, digest, rate }
   }
 
   const saleAllowed = (entry, model) => {
@@ -2168,13 +2194,24 @@ export function apply(ctx, config = {}) {
     return { model: allowed[0] }
   }
 
+  /** Rate-limit state as headers: a client can back off without guessing. */
+  const saleRateHeaders = (res, rate) => {
+    if (!rate) return
+    res.setHeader('x-ratelimit-limit', String(rate.limit))
+    res.setHeader('x-ratelimit-remaining', String(rate.remaining))
+    res.setHeader('x-ratelimit-reset', String(Math.max(0, Math.ceil(rate.resetMs / 1000))))
+  }
+
   const saleSend = (res, status, payload) => {
     const body = JSON.stringify(payload)
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body) })
     res.end(body)
   }
 
-  const saleError = (res, failure) => saleSend(res, failure.status, { error: { type: 'invalid_request_error', code: failure.code, message: failure.message } })
+  const saleError = (res, failure) => {
+    if (failure.retryAfter) res.setHeader('retry-after', String(failure.retryAfter))
+    saleSend(res, failure.status, { error: { type: 'invalid_request_error', code: failure.code, message: failure.message } })
+  }
 
   /** Count what a finished response cost, from its usage block or by estimate. */
   const saleSettle = (digest, requestBody, captured, stream = false, extra = {}) => {
@@ -2340,7 +2377,12 @@ export function apply(ctx, config = {}) {
       return
     }
     const meRoute = req.method === 'GET' && (url.pathname === '/v1/me' || url.pathname === '/me')
-    const auth = saleAuthorize(req, meRoute)
+    // Reading the catalog is not a call: it must not eat the customer's
+    // minute, or a client that lists models before each request throttles
+    // itself out of business.
+    const catalogRoute = req.method === 'GET' && (url.pathname === '/v1/models' || url.pathname === '/models' || url.pathname.startsWith('/v1/models/'))
+    const auth = saleAuthorize(req, meRoute || catalogRoute)
+    saleRateHeaders(res, auth.rate)
     if (auth.error) return saleError(res, auth.error)
 
     if (meRoute) {
@@ -2364,11 +2406,15 @@ export function apply(ctx, config = {}) {
         daily_spent: view.dailySpent,
         daily_day: view.dailyDay,
         models: view.models,
-        pricing: salePrice(auth.state),
+        // The key's own price first: a client showing cost must show what
+        // this key is actually charged, not the shop default.
+        pricing: saleKeyPrice(auth.entry, auth.state),
+        pricing_default: salePrice(auth.state),
       }))
       return
     }
 
+    const price = saleKeyPrice(auth.entry, auth.state)
     const saleEntry = (m) => ({
       id: 'local/' + m.id,
       object: 'model',
@@ -2377,6 +2423,9 @@ export function apply(ctx, config = {}) {
       // A stopped model is still on offer; the customer just cannot call it yet.
       ready: running.has(m.id),
       name: m.name,
+      // Credits per million tokens, as billed to this key.
+      input_credits_per_m: price.input,
+      output_credits_per_m: price.output,
     })
 
     if (req.method === 'GET' && (url.pathname === '/v1/models' || url.pathname === '/models')) {

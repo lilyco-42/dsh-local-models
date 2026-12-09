@@ -308,3 +308,11 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - `saleStatement {id}` 返回 Markdown 对账单：余额、累计充值（笔数）、累计消耗（次数 + tokens）、首末调用时间、周期/日额度、最近 20 笔收款、最近 10 次调用。消耗是拿流水现算的，不是另存计数器——两个地方各记一份必然漂移。
 - 对账单里的时间戳直接 `slice(0,19).replace('T',' ')`，不做时区转换：账本里存的是 UTC ISO，卖家看得懂，转换成「本地」反而在跨时区客户那里更难核对。
 - 陷阱：`rotateLedger` 必须自己 try/catch 整个块——文件被别的进程占住（Windows）或磁盘满时，轮转失败不能让那笔已经收钱的调用丢掉流水。
+
+### 限速与价格要对客户可见
+
+- 429 只回一句话是没法自动化的：客户端只能瞎等。现在 `saleAuthorize` 会带 `rate {limit, remaining, resetMs}` 出来，handler 用 `saleRateHeaders` 写 `x-ratelimit-limit/remaining/reset`，429 另写 `retry-after`。
+- `resetMs` 用「窗口里最早那次调用 + 60 s − now」算，不是固定 60——固定值会让每个客户端在同一秒集体重试。
+- 软鉴权（`/v1/me`、`GET /v1/models`）不消耗配额也不判余额：否则「先 list 再 chat」的 SDK 每轮多打一次，rpm=2 的客户永远调不通自己的模型。这个 bug 是在 e2e 里被 `MODELS undefined` 抓到的。
+- 每个模型条目带 `input_credits_per_m` / `output_credits_per_m`，`/v1/me` 的 `pricing` 是该密钥的价、`pricing_default` 是全局价。客户据此算成本，不会拿店铺默认价去质疑账单。
+- 陷阱：`saleRateHeaders` 必须在 `writeHead` 之前调；Node 的 `writeHead(status, headers)` 会合并此前 `setHeader` 的值，但 `writeHead` 里同名的会覆盖。

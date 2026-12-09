@@ -339,7 +339,18 @@ curl -s http://127.0.0.1:8890/v1/me -H 'Authorization: Bearer sk-…'
 #  "requests":2,"prompt_tokens":27,"completion_tokens":335,"pricing":{"input":1.5,"output":6}}
 ```
 
-`/v1/me` 走的是「轻鉴权」：只验密钥，不占限速配额、不判余额——不然客户余额一耗尽就再也查不到自己欠多少。
+`/v1/me` 走的是「轻鉴权」：只验密钥，不占限速配额、不判余额——不然客户余额一耗尽就再也查不到自己欠多少。`GET /v1/models` 同理：列清单不算一次调用，否则「先查模型再发请求」的 SDK 会把自己限速掉。
+
+限速状态直接写在响应头里，客户不用猜：
+
+| 响应头 | 含义 |
+| --- | --- |
+| `x-ratelimit-limit` | 这把密钥每分钟的上限（0 表示不限，此时三个头都不发） |
+| `x-ratelimit-remaining` | 本分钟还剩几次 |
+| `x-ratelimit-reset` | 还有几秒恢复（按窗口里最早那次调用过期算，不是固定 60） |
+| `retry-after` | 仅 429：建议等几秒再试 |
+
+价格也按密钥返回，客户看到的和实际扣的一致：`/v1/models` 每个模型带 `input_credits_per_m` / `output_credits_per_m`，`/v1/me` 的 `pricing` 是这把密钥的价（`pricing_default` 才是店铺默认价）。给某把密钥单独设过价时，这两处都会体现。
 
 流水按行追加，不重写整个文件：`sale-ledger.jsonl` 每行一条 `{at, keyId, label, model, promptTokens, completionTokens, credits, balance, stream}`，客户拿它对自己的账，你拿它对总额。计数被限速或进程被杀也不会丢这笔账——记账永远先写盘，再返回响应。流式调用同样计费，只是把结算放在流的末尾——那时响应头已经发出去了，所以流式请求拿不到 `x-sale-credits`，需要用 `/v1/models` 或面板看累计值。
 
