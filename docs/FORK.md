@@ -396,3 +396,19 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 3. 磁盘先检查再下载：`diskFreeBytes`（`statfs` + `bavail × bsize`）与 `enoughDisk(free, need)` 要求 10% 余量。不留余量会在 99% 处 ENOSPC，读起来像网络故障，实际是磁盘。`statfs` 失败时返回 `Infinity`——探测失败不该拦住下载。
 4. 只显示最后三次尝试：四个镜像都 403 时列表会淹掉错误本身，而人真正需要的是「最后一个说了什么」。
 5. 错误文案保留原始状态（`HTTP 403` / `体积不符：期望 X，实得 Y`），不做「网络异常」这类翻译——403 和 502 的处理方式不同。
+
+### 模型白名单支持通配符
+
+- 卖家想的和代码做的不是一回事：面板写着「可用模型」，早期实现是 `names.includes(pattern)`，于是 `local/*` 和 `*` 都匹配不到任何东西——一把本意「只能调本地模型」的密钥，实际什么都调不了。
+- `saleModelMatch(patterns, names)`（`index.js`，已导出）先处理无通配符的字面量（走 `includes`，零正则开销），再把 `*` 编译成 `^...$` 正则，非通配字符全部转义（`local/m_(x)` 这类名字不会被当成正则）。
+- 空数组 = 全部，保持兼容；`*` 是显式的「全部」，两者等价但语义不同：前者是没限制，后者是卖家写下的意图。
+- `/v1/models` 与 `403 model_not_allowed` 用的是同一个匹配函数，所以客户看到的清单与真正能调的集合永远一致。
+- 面板密钥行末尾显示 `· 仅 local/m_a, local/m_*`，卖家一眼看出这把钥匙能开哪几扇门。
+
+### 启动时的修复绝不能整份写回
+
+- 症状：刚开售卖、新建密钥，几秒后（或重启客户端后）密钥和充值记录凭空消失，客户全部 `401 invalid_key`。
+- 原因：`ctx.effect` 的启动修复先把 `models.json` 读进快照，再 `await readGguf`、`await registerProvider`（每个模型 1–2 秒），最后把**那份旧快照**整份写回。这段时间里新建的密钥、充值、对外地址都在快照之外，被下一次 `save` 抹掉。同一模式的 `reclaimOrphans(state)` 也一样。
+- 修法：`mergeModelRepairs(fresh, computed)`（已导出）只把「算出来的 port / launch」合并进**当前**文件，其余字段原样保留；`reclaimOrphans` 先记下要清 `runtime` 的模型 id，最后重新 `load()` 再删。
+- 判断标准很简单：任何跨越 `await` 的写操作，写回前必须重新读盘；快照只用来算，不用来覆盖。
+- 单测 `test/merge-repairs.test.mjs` 4 条钉住：新增字段保留、缺端口补上、已有端口不被旧值覆盖、期间删掉的模型不会被复活。

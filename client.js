@@ -1763,6 +1763,7 @@ window.__ModuleLoader__.load({
       const [daily, setDaily] = React.useState('')
       // Cap on requests this key may hold open at once (0 = no cap).
       const [concurrent, setConcurrent] = React.useState('')
+      const [allow, setAllow] = React.useState('')
       const [invite, setInvite] = React.useState(null)
       // A statement is a file the seller hands over, not a screen they read.
       const [statement, setStatement] = React.useState(null)
@@ -1839,7 +1840,9 @@ window.__ModuleLoader__.load({
         // Spend cap per day: the plugin rolls it over itself at local midnight.
         const dayQuota = daily.trim() === '' ? null : Number(daily)
         const inFlight = concurrent.trim() === '' ? 0 : Number(concurrent)
-        void call({ op: 'saleKeyCreate', label, credits: balanceCap, rpm: limit, quota: periodQuota, dailyQuota: dayQuota, concurrency: inFlight }).then((r) => {
+        // `local/*` is what a seller actually types; the host turns it into a regex.
+        const allowed = allow.split(',').map((one) => one.trim()).filter(Boolean)
+        void call({ op: 'saleKeyCreate', label, credits: balanceCap, rpm: limit, quota: periodQuota, dailyQuota: dayQuota, concurrency: inFlight, models: allowed }).then((r) => {
           setBusy(false)
           if (!r.ok) return setNotice(r.error ?? '创建失败')
           setSale(r.sale)
@@ -1850,6 +1853,7 @@ window.__ModuleLoader__.load({
           setQuota('')
           setDaily('')
           setConcurrent('')
+          setAllow('')
         })
       }
 
@@ -2037,7 +2041,8 @@ window.__ModuleLoader__.load({
               : ` · 本周期 ${Number(entry.spent ?? 0).toFixed(6)} / ${Number(entry.quota).toFixed(6)} 积分`,
             entry.dailyQuota == null
               ? ''
-              : ` · 今日 ${Number(entry.dailySpent ?? 0).toFixed(6)} / ${Number(entry.dailyQuota).toFixed(6)} 积分（${entry.dailyDay ?? ''}）`
+              : ` · 今日 ${Number(entry.dailySpent ?? 0).toFixed(6)} / ${Number(entry.dailyQuota).toFixed(6)} 积分（${entry.dailyDay ?? ''}）`,
+            (entry.models ?? []).length ? ` · 仅 ${entry.models.join(', ')}` : ''
           ].join('')),
         ),
         h('button', { style: css.btn(false), onClick: () => setInvite({ key: entry.prefix + '…', label: entry.label }) }, '说明'),
@@ -2185,6 +2190,12 @@ window.__ModuleLoader__.load({
             placeholder: '并发，空=不限',
             onChange: (event) => setConcurrent(event.target.value),
             style: { ...css.tierInput, width: '110px' },
+          }),
+          h('input', {
+            value: allow,
+            placeholder: '可用模型，例如 local/*，空=全部',
+            onChange: (event) => setAllow(event.target.value),
+            style: { ...css.tierInput, width: '200px' },
           }),
           h('button', { style: css.btn(false), disabled: busy, onClick: create }, '新建密钥'),
         ),
