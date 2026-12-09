@@ -356,3 +356,11 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 刻意不返回密钥数、余额、模型路径——探活接口通常被反代日志记下来，往里塞业务数据等于自己泄密。e2e 断言 `NO_SECRETS`：响应体里搜不到密钥片段与模型自己的 apiKey。
 - 没有模型在跑时仍返回 200 + `degraded`：否则反代会把整站摘掉，客户只看到 502，分不清是代理挂了还是模型没起。
 - 实测 `health-e2e.mjs`：`HEALTH_NO_MODEL true degraded 0` → `HEALTH_READY 200 ok 1 1` → `INFLIGHT_VISIBLE 1`（请求在途时可见）→ `AFTER 0 number`（结束后归零）。
+
+### 诊断报告：让「我这跑不起来」变成可复现的工单
+
+1. `diagnose` op 一次返回 `report`（Markdown 文本）+ `models` / `hardware` / `logs` 结构化字段，面板只负责展示与复制，不再二次拼装。
+2. 日志用 `tailLog(file, lines=60, maxBytes=256KB)` 读尾部：先按字节截断再按行切，否则一个跑了一周的模型会把整天日志塞进粘贴框。字节与行数两个上限都要，行数保证可读、字节保证体积。
+3. 报告刻意不含密钥明文：模型的 `apiKey` 只以 `hasKey: true/false` 出现；售卖代理只报端口与密钥数量。诊断报告天然会被贴到公开 issue，这一条是硬约束。
+4. `llama-server` 一栏打印**解析后**的路径而不是配置值：`serverExe` 为空时二进制可能来自 `$LLAMA_SERVER`、`<模型目录>/bin` 或 PATH，用户看到空字符串会以为没装。
+5. 每个模型带 `launchFailures` / `providerIssues` 两条原因，正是面板卡片上那两行红字的来源——报告与界面同一份状态，不会出现「面板说 A、日志说 B」。

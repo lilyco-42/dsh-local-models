@@ -536,6 +536,7 @@ window.__ModuleLoader__.load({
       const [picking, setPicking] = React.useState(false)
       const [pending, setPending] = React.useState(null)
       const [notice, setNotice] = React.useState(null)
+      const [diagnosis, setDiagnosis] = React.useState(null)
 
       const refresh = React.useCallback(() => {
         void call({ op: 'list' }).then((r) => {
@@ -764,6 +765,63 @@ window.__ModuleLoader__.load({
           )
         : null
 
+      // What the user pastes into an issue: environment, every model's launch
+      // parameters, and the tail of each llama-server log. Built from the same
+      // state the panel reads, so it cannot drift from what is on screen.
+      const runDiagnose = () => {
+        setNotice(null)
+        void call({ op: 'diagnose' }).then((result) => {
+          if (!result?.ok) {
+            setNotice({ kind: 'error', text: result?.error ?? '诊断失败' })
+            return
+          }
+          setDiagnosis(result)
+        })
+      }
+      const copyDiagnosis = () => {
+        const clip = typeof navigator === 'undefined' ? null : navigator.clipboard
+        if (!clip || typeof clip.writeText !== 'function') {
+          setNotice({ kind: 'text', text: '浏览器没有剪贴板权限，请手动选中文本复制' })
+          return
+        }
+        void clip.writeText(diagnosis.report).then(
+          () => setNotice({ kind: 'text', text: '诊断报告已复制' }),
+          () => setNotice({ kind: 'error', text: '复制失败，请手动选中文本' }),
+        )
+      }
+      const diagnoseBar = h('div', { style: { ...css.row, marginBottom: '10px' } },
+        h('button', { style: css.btn(false), onClick: runDiagnose }, '诊断'),
+        h('span', { style: css.mono }, '导出环境、模型参数与日志尾部，方便贴给维护者'),
+      )
+      const diagnoseBox = diagnosis
+        ? h('div', { style: css.card },
+            h('div', { style: css.row },
+              h('div', { style: { flex: '1 1 auto' } }, '诊断报告'),
+              h('div', { style: { display: 'flex', gap: '8px' } },
+                h('button', { style: css.btn(false), onClick: copyDiagnosis }, '复制'),
+                h('button', { style: css.btn(false), onClick: () => setDiagnosis(null) }, '关闭'),
+              ),
+            ),
+            h('textarea', {
+              readOnly: true,
+              value: diagnosis.report,
+              style: {
+                marginTop: '10px',
+                width: '100%',
+                minHeight: '220px',
+                resize: 'vertical',
+                background: 'transparent',
+                color: 'var(--dsw-alias-label-primary)',
+                border: '1px solid var(--dsw-alias-border-secondary, rgba(128,128,128,.35))',
+                borderRadius: '6px',
+                padding: '8px',
+                fontSize: '12px',
+                fontFamily: 'ui-monospace, monospace',
+              },
+            }),
+          )
+        : null
+
       // A profile whose host has no `llm-pi-ai` row cannot show these models in
       // the picker at all. Saying so is better than a card that looks healthy
       // and a menu that never lists it.
@@ -814,6 +872,8 @@ window.__ModuleLoader__.load({
         return h('div', null,
           serverWarning,
           providerWarning,
+          diagnoseBar,
+          diagnoseBox,
           h('div', { style: css.empty },
             h('div', { style: { marginBottom: '16px' } }, '还没有添加本地模型'),
             browser || pending ? null : addButton,
@@ -851,6 +911,8 @@ window.__ModuleLoader__.load({
       return h('div', null,
         serverWarning,
         providerWarning,
+        diagnoseBar,
+        diagnoseBox,
         ...state.models.map((m) => {
           const live = (running.find((r) => r.id === m.id)) ?? null
           const busyThis = busyId === m.id

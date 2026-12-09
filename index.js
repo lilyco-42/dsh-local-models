@@ -728,6 +728,19 @@ async function detectVramMiB() {
  * distinct answer from "not ours": without a command line there is no evidence
  * either way, so the caller must leave the process and its record intact.
  */
+/**
+ * Last lines of a log file, capped by bytes: a model that has been running for
+ * days leaves a log far bigger than anything worth pasting into an issue.
+ */
+export async function tailLog(file, lines = 60, maxBytes = 256 * 1024) {
+  try {
+    const text = await readFile(file, 'utf8')
+    const body = text.length > maxBytes ? text.slice(-maxBytes) : text
+    return body.split('\n').slice(-lines).join('\n')
+  } catch {
+    return ''
+  }
+}
 async function readCmdline(pid) {
   try {
     if (process.platform === 'linux') {
@@ -4203,6 +4216,67 @@ const saleInflight = new Map()
           apiKeys: Object.fromEntries(
             state.models.map((m) => [m.id, m.apiKey ? `…${m.apiKey.slice(-4)}` : null]),
           ),
+        }
+      }
+
+      // ---- diagnostics: one request the user can paste into a bug report ----
+      case 'diagnose': {
+        pruneRunning()
+        const state = load()
+        const hardware = await detectHardware()
+        const exe = resolveServerExe(cfg, storeDir)
+        const liveIds = new Set([...running.keys()])
+        const models = state.models.map((m) => ({
+          id: m.id,
+          name: m.name,
+          path: m.path,
+          port: m.port ?? null,
+          running: liveIds.has(m.id),
+          launch: m.launch ?? null,
+          failure: launchFailures.get(m.id) ?? null,
+          providerIssue: providerIssues.get(m.id) ?? null,
+          projector: Boolean(m.mmproj),
+          hasKey: Boolean(m.apiKey),
+        }))
+        const logs = {}
+        for (const m of state.models) logs[m.id] = await tailLog(join(storeDir, `server-${m.id}.log`))
+        const sale = saleState()
+        const lines = [
+          '# dsh-local-models 诊断报告',
+          `时间：${new Date().toISOString()}`,
+          `平台：${process.platform} ${process.arch} · Node ${process.version}`,
+          `模型目录：${storeDir}`,
+          `llama-server：${exe ?? '未找到（配置 serverExe / $LLAMA_SERVER / <模型目录>/bin / PATH）'}`,
+          `硬件：${hardware.name || hardware.source} · 预算 ${Math.round((hardware.vramMiB || 0))} MiB · 后端 ${hardware.backend}`,
+          `接入模型选择器：${providerHost().ok ? '正常' : providerHost().error}`,
+          `售卖代理：${sale.enabled ? `已开启 ${sale.port}（密钥 ${sale.keys.length} 把）` : '未开启'}`,
+          '',
+          `## 模型（${models.length}）`,
+        ]
+        for (const m of models) {
+          lines.push(`- ${m.name}${m.running ? ' · 运行中' : ' · 已停止'}${m.port ? ` · 端口 ${m.port}` : ''}`)
+          lines.push(`  - 路径：${m.path}`)
+          if (m.failure) lines.push(`  - 启动参数生成失败：${m.failure}`)
+          if (m.providerIssue) lines.push(`  - 无法接入模型选择器：${m.providerIssue}`)
+          if (m.launch) lines.push(`  - 参数：ctx ${m.launch.contextSize} · kv ${m.launch.kvType} · 层 ${m.launch.gpuLayers}${m.launch.disableThinking ? ' · 思考关闭' : ''}`)
+        }
+        for (const m of models) {
+          const tail = logs[m.id]
+          if (!tail) continue
+          lines.push('', `## 日志 ${m.name}`, '```', tail, '```')
+        }
+        return {
+          ok: true,
+          report: lines.join('\n'),
+          models,
+          hardware,
+          serverExe: exe ?? '',
+          storeDir,
+          platform: process.platform,
+          arch: process.arch,
+          node: process.version,
+          sale,
+          logs,
         }
       }
 
