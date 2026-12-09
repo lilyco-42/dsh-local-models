@@ -52,6 +52,9 @@ if (has('help') || has('h')) {
     '  --public-url <url>     the address customers should use, e.g. https://api.example.com/v1',
     '  --tls-cert <pem>       serve HTTPS with this certificate',
     '  --tls-key <pem>        and this private key',
+    '  --orders               list recent orders as JSON and exit',
+    '  --confirm <order id>   mark an order paid (the customer then reads the key at /v1/buy)',
+    '  --cancel <order id>    cancel an unpaid order',
     '  --print                print the sale state as JSON and exit',
   ].join('\n'))
   process.exit(0)
@@ -93,7 +96,9 @@ const ctx = {
   // No config editor and no credentials service outside the app: the relay tab
   // is the only thing that needs them, and a sale node has no panel to show it.
   get: () => null,
-  logger: { info: (msg) => console.log('[local-models]', msg), warn: (msg) => console.warn('[local-models]', msg) },
+  // Logs go to stderr so stdout stays pure JSON: `--orders | jq` and
+  // `--print` are how a seller scripts this node.
+  logger: { info: (msg) => console.error('[local-models]', msg), warn: (msg) => console.error('[local-models]', msg) },
 }
 
 const ask = (body) => new Promise((resolve) => {
@@ -114,6 +119,25 @@ await new Promise((one) => setTimeout(one, 300))
 if (has('disable')) {
   const off = await ask({ op: 'saleEnable', enable: false })
   console.log('sale disabled:', JSON.stringify(off.ok))
+  process.exit(0)
+}
+// Seller chores over SSH, with no HTTP admin surface: the shop speaks OpenAI
+// to strangers, and the person who owns the box uses the CLI. Confirming here
+// is what turns a pending order into a key the customer can pick up at /v1/buy.
+const chore = has('orders') ? 'orders' : flag('confirm') ? 'confirm' : flag('cancel') ? 'cancel' : ''
+if (chore) {
+  if (chore === 'orders') {
+    const list = (await ask({ op: 'saleOrders' })).orders ?? []
+    console.log(JSON.stringify({ count: list.length, orders: list }, null, 2))
+  } else {
+    const id = flag(chore)
+    const done = await ask({ op: chore === 'confirm' ? 'saleOrderConfirm' : 'saleOrderCancel', id })
+    if (!done.ok) {
+      console.error(chore + ' failed:', done.error ?? 'unknown error')
+      process.exit(1)
+    }
+    console.log(chore, JSON.stringify(done.order ?? {}), '→ the customer picks the key up at /v1/buy')
+  }
   process.exit(0)
 }
 if (has('enable')) {

@@ -214,3 +214,25 @@ $ curl -s https://dev.lain42.top/sale/v1/me -H "Authorization: Bearer sk-…"
 ```
 
 `/sale/v1/statement` 返回 Markdown 对账单，`/sale/` 是落地页（Base URL 已是 `https://dev.lain42.top/sale/v1`）。反代只搬字节，计费与鉴权仍在插件里：密钥按 sha256 比对本机，明文不落盘。
+
+## 卖家收工：不登面板也能确认收款
+
+常驻节点没有管理界面——它只对陌生人讲 OpenAI 协议，卖家侧的操作都在命令行里。三条命令覆盖收款的整个尾巴：
+
+```bash
+node tools/serve-sale.mjs --store ~/.dsh-sale/local-models --orders            # 待确认/已付/已取消/已过期
+node tools/serve-sale.mjs --store ~/.dsh-sale/local-models --confirm <订单号> # 确认收款，密钥生成
+node tools/serve-sale.mjs --store ~/.dsh-sale/local-models --cancel  <订单号> # 关闭未付款订单
+```
+
+`--confirm` 只改订单状态并生成密钥，**不把密钥打印在任何地方**：客户自己到 `/v1/buy` 用订单号 + 邮箱取，页面只显示一次，之后查询会得到「已经显示过了」。这样卖家不需要经手明文密钥，日志里也不会留下它。
+
+### 两个进程共用一个 store 时不能互相踩
+
+命令行进程也是同一份插件代码，启动时会跑一遍孤儿回收。它的判据曾经是「pid 还活着 + 命令行里有 llama-server 和模型路径」——在单实例场景下没错，但命令行进程看到常驻节点正在服务的模型也长得一模一样，于是会把店里的模型杀掉（实测：确认收款后 3 秒，客户拿到密钥却收到 `503 no_model_running`）。
+
+现在 `runtime` 记录里多一个 `ownerPid`：只有**主人进程已经不在**时才当作孤儿回收；主人还活着就放手，哪怕 pid、端口、命令行全都对得上。代价是宿主进程崩溃后如果 pid 被无关进程复用，那个模型会一直占着端口——比误杀正在营业的模型可接受得多，`--force` 或重启节点即可收拾。
+
+### 计费头的名字
+
+插件写的是 `x-sale-credits` / `x-sale-balance`（本轮之前文档写成 `x-lain42-*`，是另一套自营网关的名字）。现在两套都出现在 `access-control-expose-headers` 里，落地页与 `/try` 也改成实际名字——照文档写代码的客户不会读到一个永远拿不到的响应头。

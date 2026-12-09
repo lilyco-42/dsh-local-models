@@ -573,3 +573,15 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 拿到密钥或出错立刻 `clearInterval`：成功之后继续轮询会把「只显示一次」的密钥反复请求一遍，第二次必然拿到「已经显示过了」。
 - 面板订单行现在带等待时长（服务端算好 `hours`，客户端只负责翻译）：`ORD... · 王**@qq.com · 10 积分 / 1 元 · 待付款 · 已等 49 小时`，按年龄一眼看出先处理哪一单，不用回忆哪个先来。
 - 实测（工作区 `buy-wait-jsdom.mjs`，用 jsdom 真跑页面脚本、把 8 秒压成 5 毫秒）：第一次查询返回 pending，第二次返回 paid + key → `AUTO_POLL 2 true`，输出里出现密钥；`buy-expire-e2e.mjs` 的 `HOURS [0,49,49,49]` 验证服务端时长。
+
+### 卖家收工：命令行确认收款（ownerPid 是前提）
+
+- 常驻节点没有管理界面，收款尾巴交给 CLI：`--orders` 看单、`--confirm <id>` 确认、`--cancel <id>` 取消。密钥不打印，客户到 `/v1/buy` 自取（只显示一次）。
+- 三个 chore 分支在 `apply()` 之后、`--enable` 之前执行并 `process.exit(0)`，所以不会顺手改节点状态；排查顺序也简单：store 有没有写进去，看 `models.json` 就行。
+- **真 bug（本轮修）**：孤儿回收的判据是「pid 活着 + 命令行含 llama-server 与模型路径」，命令行进程看到常驻节点正在服务的模型完全符合这个画像，于是把店里的模型杀了——客户拿到密钥却收到 `503 no_model_running`。
+- 修法：`runtime` 记录里加 `ownerPid`（`start()` 写入 `process.pid`）。回收前先问「主人还活着吗」，活着就 `continue`，pid/端口/命令行对得上也不动。旧记录没有 `ownerPid` 时退回原行为，升级后第一次重启节点就会补上。
+- 代价与取舍：宿主崩溃后若 pid 被无关进程复用，模型会一直占端口；`--force`/重启节点可以收拾。误杀正在营业的模型比留一个占端口的孤儿更贵。
+- 日志改写 stderr，stdout 只剩 JSON：`--orders | jq` 与 `--print` 才能脚本化。之前 `[local-models] ready` 这行会混进 stdout，`JSON.parse` 直接炸。
+- 顺手对齐计费头：插件写 `x-sale-credits`/`x-sale-balance`，文档与 `/try` 页曾写 `x-lain42-*`（那是另一套自营网关的名字）。现在 CORS 暴露列表两套都有，页面只用真实名字。
+- 实测（公网 `https://dev.lain42.top/sale/`）：下单 `ORDMXG7G75J-566R` → `--orders` 看到 pending → `--confirm` 变 paid → `/health` 仍 `ready 1`（模型没被杀）→ 客户取到 `sk-ePB_9Xs…` → 调用 200、`x-sale-credits: 0.001002`、`x-sale-balance: 9.996853` → 第二次取密钥返回「已经显示过了」。
+- 单测 `test/reclaim-owner.test.mjs` 2 条：主人活着时记录与进程都在；主人已死则清记录（用 `spawn(process.execPath, ['-e', 'setTimeout…'])` 造两个可控 pid）。
