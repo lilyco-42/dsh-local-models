@@ -110,6 +110,28 @@ window.__ModuleLoader__.load({
         'catalog.tag.code': '写代码',
         'catalog.tag.reasoning': '带推理',
         'catalog.tag.multimodal': '多模态',
+        'relay.verified': '验证通过：{model} → “{reply}”（{ms} ms{tokens}）',
+        'relay.verifiedTokens': '，{n} tokens',
+        'relay.verifyFailed': '模型表已写入，但验证失败：{error}',
+        'relay.kept': '保留了旧配置里的 {fields}',
+        'relay.listSep': '、',
+        'relay.connected': '已接入 {models} 个模型（端点列出 {total} 条，跳过 {dropped} 条非对话模型）',
+        'relay.provider': '供应商 {id} · {baseURL}',
+        'relay.keyVar': '密钥变量 {name}{state}',
+        'relay.keyStored': '（已写入凭据库）',
+        'relay.keyReused': '（未填写，沿用已有凭据）',
+        'relay.ready': '模型菜单里已经可以选了，不需要重启。',
+        'relay.failed': '接入失败',
+        'relay.intro': '把一个 OpenAI 兼容端点写成供应商：读它的 /models，过滤非对话模型，写入 llm-pi-ai，保存密钥，再打一次真实对话确认能用。',
+        'relay.url': '地址',
+        'relay.urlHint': '不带 /v1 也可以，插件会补上。',
+        'relay.id': '供应商 id',
+        'relay.idHint': '写进配置的键名；密钥变量自动取 <ID>_API_KEY。',
+        'relay.key': '密钥',
+        'relay.keyPlaceholder': '留空则沿用凭据库里已有的 <ID>_API_KEY',
+        'relay.keyHint': '只写进凭据库，配置文件里只出现变量名。',
+        'relay.busy': '正在接入…',
+        'relay.connect': '接入',
       },
       en: {
         'panel.label': 'Local models',
@@ -190,6 +212,28 @@ window.__ModuleLoader__.load({
         'catalog.tag.code': 'Writes code',
         'catalog.tag.reasoning': 'Reasons before answering',
         'catalog.tag.multimodal': 'Multimodal',
+        'relay.verified': 'Verified: {model} → “{reply}” ({ms} ms{tokens})',
+        'relay.verifiedTokens': ', {n} tokens',
+        'relay.verifyFailed': 'The model list was written, but the check call failed: {error}',
+        'relay.kept': 'Kept from the previous entry: {fields}',
+        'relay.listSep': ', ',
+        'relay.connected': 'Wired {models} models (the endpoint listed {total}, {dropped} non-chat models skipped)',
+        'relay.provider': 'Provider {id} · {baseURL}',
+        'relay.keyVar': 'Key env {name}{state}',
+        'relay.keyStored': ' (stored in the credential vault)',
+        'relay.keyReused': ' (left blank, reusing the existing credential)',
+        'relay.ready': 'The models are already selectable — no restart needed.',
+        'relay.failed': 'Could not connect',
+        'relay.intro': 'Turn any OpenAI-compatible endpoint into a provider: read its /models, drop the non-chat models, write it into llm-pi-ai, store the key, then send one real message to prove it works.',
+        'relay.url': 'Endpoint',
+        'relay.urlHint': 'Without /v1 is fine — the plugin appends it.',
+        'relay.id': 'Provider id',
+        'relay.idHint': 'The config key; the key env becomes <ID>_API_KEY automatically.',
+        'relay.key': 'API key',
+        'relay.keyPlaceholder': 'Leave blank to reuse the <ID>_API_KEY already in the vault',
+        'relay.keyHint': 'Only written to the vault; the config file just names the variable.',
+        'relay.busy': 'Connecting…',
+        'relay.connect': 'Connect',
       },
     }
 
@@ -1926,65 +1970,75 @@ window.__ModuleLoader__.load({
 
       const verifyLine = !result?.ok ? null : result.verified
         ? h('div', { style: { color: 'var(--dsw-alias-label-success, #16a34a)', marginBottom: '6px' } },
-            `验证通过：${result.verified.model} → “${result.verified.reply}”（${result.verified.ms} ms${result.verified.tokens ? `，${result.verified.tokens} tokens` : ''}）`,
+            t('relay.verified', '验证通过：{model} → “{reply}”（{ms} ms{tokens}）', {
+              model: result.verified.model,
+              reply: result.verified.reply,
+              ms: result.verified.ms,
+              tokens: result.verified.tokens ? t('relay.verifiedTokens', '，{n} tokens', { n: result.verified.tokens }) : '',
+            }),
           )
         : result.verifyError
           ? h('div', { style: { color: 'var(--dsw-alias-label-error, #dc2626)', marginBottom: '6px' } },
-              `模型表已写入，但验证失败：${result.verifyError}`,
+              t('relay.verifyFailed', '模型表已写入，但验证失败：{error}', { error: result.verifyError }),
             )
           : null
 
       const keptLine = !result?.ok || !result.keptFields?.length ? null
         : h('div', { style: { ...css.mono, marginBottom: '4px' } },
-            `保留了旧配置里的 ${result.keptFields.join('、')}`,
+            t('relay.kept', '保留了旧配置里的 {fields}', { fields: result.keptFields.join(t('relay.listSep', '、')) }),
           )
 
       const outcome = !result ? null : result.ok
         ? h('div', { style: { marginTop: '12px' } },
             h('div', { style: { color: 'var(--dsw-alias-label-success, #16a34a)', marginBottom: '6px' } },
-              `已接入 ${result.models} 个模型（端点列出 ${result.total} 条，跳过 ${result.dropped} 条非对话模型）`,
+              t('relay.connected', '已接入 {models} 个模型（端点列出 {total} 条，跳过 {dropped} 条非对话模型）', {
+                models: result.models, total: result.total, dropped: result.dropped,
+              }),
             ),
             verifyLine,
             keptLine,
             h('div', { style: { ...css.mono, marginBottom: 0 } },
-              `供应商 ${result.id} · ${result.baseURL}`,
+              t('relay.provider', '供应商 {id} · {baseURL}', { id: result.id, baseURL: result.baseURL }),
               h('br'),
-              `密钥变量 ${result.keyEnv}${result.keyStored ? '（已写入凭据库）' : '（未填写，沿用已有凭据）'}`,
+              t('relay.keyVar', '密钥变量 {name}{state}', {
+                name: result.keyEnv,
+                state: result.keyStored ? t('relay.keyStored', '（已写入凭据库）') : t('relay.keyReused', '（未填写，沿用已有凭据）'),
+              }),
               h('br'),
-              '模型菜单里已经可以选了，不需要重启。',
+              t('relay.ready', '模型菜单里已经可以选了，不需要重启。'),
             ),
           )
         : h('div', { style: { color: 'var(--dsw-alias-label-error, #dc2626)', marginTop: '12px' } },
-            String(result.error ?? '接入失败'),
+            String(result.error ?? t('relay.failed', '接入失败')),
           )
 
       return h('div', null,
         h('div', { style: { ...css.mono, marginBottom: '12px' } },
-          '把一个 OpenAI 兼容端点写成供应商：读它的 /models，过滤非对话模型，写入 llm-pi-ai，保存密钥，再打一次真实对话确认能用。',
+          t('relay.intro', '把一个 OpenAI 兼容端点写成供应商：读它的 /models，过滤非对话模型，写入 llm-pi-ai，保存密钥，再打一次真实对话确认能用。'),
         ),
-        field('地址', h('input', {
+        field(t('relay.url', '地址'), h('input', {
           value: url,
           placeholder: 'https://dev.lain42.top/relay/v1',
           onChange: (event) => setUrl(event.target.value),
           onKeyDown: (event) => { if (event.key === 'Enter') submit() },
           style: inputStyle,
-        }), '不带 /v1 也可以，插件会补上。'),
-        field('供应商 id', h('input', {
+        }), t('relay.urlHint', '不带 /v1 也可以，插件会补上。')),
+        field(t('relay.id', '供应商 id'), h('input', {
           value: id,
           placeholder: 'devlain42',
           onChange: (event) => setId(event.target.value),
           style: inputStyle,
-        }), '写进配置的键名；密钥变量自动取 <ID>_API_KEY。'),
-        field('密钥', h('input', {
+        }), t('relay.idHint', '写进配置的键名；密钥变量自动取 <ID>_API_KEY。')),
+        field(t('relay.key', '密钥'), h('input', {
           value: key,
           type: 'password',
-          placeholder: '留空则沿用凭据库里已有的 <ID>_API_KEY',
+          placeholder: t('relay.keyPlaceholder', '留空则沿用凭据库里已有的 <ID>_API_KEY'),
           onChange: (event) => setKey(event.target.value),
           onKeyDown: (event) => { if (event.key === 'Enter') submit() },
           style: inputStyle,
-        }), '只写进凭据库，配置文件里只出现变量名。'),
+        }), t('relay.keyHint', '只写进凭据库，配置文件里只出现变量名。')),
         h('button', { style: css.btn(true), disabled: busy, onClick: submit },
-          busy ? '正在接入…' : '接入',
+          busy ? t('relay.busy', '正在接入…') : t('relay.connect', '接入'),
         ),
         outcome,
       )
