@@ -595,3 +595,12 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - `saleNotifyLast` 落盘（`at/ok/status/error/ms`），面板一行「上次 13:43:36 ✓」把「我到底配没配对」变成可见事实；`--notify-test` 与真实下单走同一条 `notifyOrder`，测的不是另一段代码。
 - 面板与 CLI 共用 op `saleNotifySet`（校验必须 `^https?://`、空串=关闭、`test` 时用 `TEST-0000` 样单）。
 - 实测两种格式与 `--notify-test`（退出码 0 / 失败 2），见 docs/PUBLIC-SALE.md。
+
+### 旧版 llama-server：丢参数比让用户读日志便宜
+
+- **只在 `explainServerLog` 判定 `args` 时才重试**。端口被占、显存不够、模型读不了都不是「换个命令行就能好」，重试只会把同一个失败再演一遍。
+- **按日志点名的那个参数删，不要走固定阶梯**。固定阶梯在「只缺 `--reasoning`」的构建上会顺手把 flash attention 和 q4_0 KV 缓存一起删掉，速度掉两成还查不出原因。
+- **取最后一条匹配，不要取第一条**。日志跨尝试追加，取第一条会一直删两轮前那个已经删掉的参数，直到把可选项全删光。
+- **重试上限 6 次**，且 `waitReady` 加了 `isDead` 回调：命令行为错而死掉的进程不该白等满 `startupTimeoutMs`（默认 180 秒）。
+- **丢了什么必须回传**。`start` 返回 `dropped`，`running[].dropped` 也写盘，面板用 warn 颜色提示；用户不知道参数被降级，会以为「AI 变笨了」。
+- **`ownerPid` 一起写进 runtime**：另一个实例（命令行、第二个窗口）看到 pid 活着且命令行含模型路径时不再误杀，丢掉的是「宿主崩溃后端口被复用」这一种边角情形。
