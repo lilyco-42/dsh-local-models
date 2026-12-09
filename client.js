@@ -334,6 +334,7 @@ window.__ModuleLoader__.load({
  'sale.order.paid': '已付款',
  'sale.order.cancelled': '已取消',
  'sale.order.expired': '已过期',
+ 'sale.orderWait': '已等 {hours} 小时',
         'sale.confirmPayment': '确认收款',
         'sale.actionCancel': '取消',
         'sale.labelPlaceholder': '客户名，例如 老王',
@@ -648,6 +649,7 @@ window.__ModuleLoader__.load({
  'sale.order.paid': 'paid',
  'sale.order.cancelled': 'cancelled',
  'sale.order.expired': 'expired',
+ 'sale.orderWait': 'waiting {hours}h',
         'sale.confirmPayment': 'Mark paid',
         'sale.actionCancel': 'Cancel',
         'sale.labelPlaceholder': 'Customer name, e.g. Wang',
@@ -3252,7 +3254,8 @@ const [queueText, setQueueText] = React.useState('')
                     id: one.id, email: one.emailHint, credits: one.credits, yuan: one.yuan,
                     // An expired order can still be paid later, so it keeps the
                     // confirm button: the seller is the one who sees the transfer.
-                    status: t('sale.order.' + one.status, one.status),
+                    status: t('sale.order.' + one.status, one.status)
+                      + (one.status === 'pending' && one.hours ? ' · ' + t('sale.orderWait', '已等 {hours} 小时', { hours: one.hours }) : ''),
                   })),
                   one.status === 'pending' || one.status === 'expired' ? h('button', { style: css.btn(true), disabled: busy, onClick: () => confirmOrder(one.id) }, t('sale.confirmPayment', '确认收款')) : null,
                   one.status === 'pending' ? h('button', { style: css.btn(false), disabled: busy, onClick: () => cancelOrder(one.id) }, t('sale.actionCancel', '取消')) : null,
