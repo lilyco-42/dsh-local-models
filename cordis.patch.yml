@@ -24,6 +24,8 @@
         vramOverrideMiB: 0
         # 额外 argv，每项一个 token（不做 shell 拆分）。
         extraArgs: []
+        # 面板「下载运行时」取的 llama.cpp release；留空用内置 b13070。
+        llamaBuild: ''
         threads: 8
         startupTimeoutMs: 180000
         # 是否自动挂载同目录的视觉投影器（mmproj）。

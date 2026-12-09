@@ -722,11 +722,46 @@ window.__ModuleLoader__.load({
         : null
 
       // A missing server path is a configuration problem, not a user error —
-      // and it is now something the Host has already searched for, so the
-      // message names every place it looked instead of blaming the setting.
+      // and the Host already searched every location, so the message names
+      // them and offers the one action that fixes it: fetch the release.
+      const runtimeJob = status?.runtime ?? null
+      const runtimeBusy = runtimeJob?.state === 'running'
+      const mb = (bytes) => `${(Number(bytes ?? 0) / 1048576).toFixed(1)} MB`
+      const runtimeNote = runtimeBusy
+        ? `${runtimeJob.stage} ${mb(runtimeJob.received)}${runtimeJob.total ? ` / ${mb(runtimeJob.total)}` : ''}`
+        : runtimeJob?.state === 'done'
+          ? `已安装 ${runtimeJob.version || runtimeJob.file}`
+          : runtimeJob?.state === 'error'
+            ? `安装失败：${runtimeJob.error}`
+            : runtimeJob?.state === 'cancelled' ? '已取消' : ''
+      const installRuntime = () => {
+        setNotice(null)
+        void call({ op: 'installRuntime' }).then((result) => {
+          if (!result?.ok) setNotice({ kind: 'error', text: result?.error ?? '下载运行时失败' })
+          refresh()
+        })
+      }
       const serverWarning = status && !status.serverExeFound
         ? h('div', { style: { ...css.mono, marginBottom: '10px' } },
-            '找不到 llama-server。已查找：插件配置 serverExe、环境变量 LLAMA_SERVER、<模型目录>/bin/llama-server、PATH。')
+            '还没有可用的 llama-server。已查找：插件配置 serverExe、环境变量 LLAMA_SERVER、<模型目录>/bin/llama-server、PATH。',
+            h('div', { style: { marginTop: '8px', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
+              h('button', {
+                style: css.btn(!runtimeBusy),
+                disabled: runtimeBusy,
+                onClick: installRuntime,
+              }, runtimeBusy ? '下载中…' : '下载运行时（约 40 MB）'),
+              runtimeNote
+                ? h('span', {
+                    style: {
+                      color: runtimeJob?.state === 'error'
+                        ? 'var(--dsw-alias-label-error, #dc2626)'
+                        : 'var(--dsw-alias-label-caption)',
+                      wordBreak: 'break-all',
+                    },
+                  }, runtimeNote)
+                : null,
+            ),
+          )
         : null
 
       const browser = picking

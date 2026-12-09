@@ -165,3 +165,16 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 接入即验证：写完用第一个模型打一次 `chat/completions`（`max_tokens: 64`），失败就换下一个，最多 4 个。踩过的两个坑：`max_tokens: 8` 会被推理模型的思考块吃光，上游返回空 content，relay 报「neither text nor tool calls」，看着像端点坏了；`max_tokens: 64` 才够「先想再答」。另一类 502 是 relay 自己的池子坏了（`free:*` 报 `OPENROUTER_API_KEY not set`、`gemini-aistudio-pool-1` 报 404），重试别的模型能绕过，报告里也能把原因带出来。
 - 实测（宿主模拟 + jsdom）：真实 relay `connect` → 389/474、`dropped` 85、密钥写入 39 字符、`verified` = `deepseek-v4.1-flash → 在线, 929 ms, 61 tokens`；`max: 3` 截断生效；错误地址回报「返回的不是 JSON」；面板 16 条断言（预填、三个输入、成功行、验证行、保留字段行、密钥变量、清空密钥、错误行）全绿。
 - 测试坑：jsdom 里用原生 `Event('input')` 打不到 React 18 的 `onChange`（`seen=[]`，DOM 值变了状态没变），必须 `react-dom/test-utils` 的 `Simulate.change`；早先「通过」的搜索断言其实是空查询跑出来的假绿。
+
+### 面板内安装运行时：装完插件就能用
+
+- 动机：插件以前只有三条找二进制的路（`serverExe` / `LLAMA_SERVER` / `<模型目录>/bin` / `PATH`），全都没有时面板只能说「找不到 llama-server」。对没装过 llama.cpp 的人是死路，`install.sh` 又只覆盖命令行安装。
+- `installRuntime` op（index.js，`installRuntime` + `findRuntimeBin`）：探测硬件 → 选后端 → 解析资产 → 下载 → 解包 → 连库一起装进 `<模型目录>/bin` → `chmod 755` → `--version` 校验。装完 `resolveServerExe()` 第一次查找就命中，无需改配置或重启宿主。
+- 资产解析 `resolveRuntimeAsset`：先打 `api.github.com/repos/ggml-org/llama.cpp/releases/tags/<build>` 按正则挑资产（cuda / rocm 的名字带工具链版本，只能这样拿到），API 不可达时退到 `runtimeAssetName()` 的确定性表（vulkan / cpu / metal 的名字里没有版本号），两者都失败才报错。
+- 表格与 `install.sh` 的 `asset_pattern()` 一一对应：linux x64 cuda/rocm/vulkan/cpu、linux arm64、macos arm64/x64、win x64 cuda/vulkan/cpu、win arm64。
+- 下载源 `runtimeUrls()`：GitHub 直连 + `gh-proxy.com` + `ghfast.top`，与模型下载的镜像思路一致；进度复用 `fetchInto()`（Range 续传 + `.part`），面板每 5 秒从 `status.runtime` 读阶段与字节数。
+- 解包：tar.gz 用 `tar -xzf`；zip 在 Windows 用 `powershell Expand-Archive`，其它平台用 `unzip`；解完递归最多 3 层找 `llama-server`，把同目录与上一层的 `*.so*` / `*.dylib` / `*.dll` 一起复制——只拷可执行文件会得到一个起不来的二进制。
+- 校验：`--version` 的输出在 **stderr**（实测 b13070 的 banner 走 stderr），`stdout || stderr` 一起读；失败即 `state=error`，面板显示宿主返回的原因而不是「安装失败」四个字。
+- macOS：`detectHardware()` 先判 `process.platform === 'darwin'`，用 `totalMem × 0.65` 作为统一内存预算，`source: 'unified-memory'`、`backend: 'metal'`；此前会被当成纯 CPU 机器，推荐参数一律按系统内存算。
+- 新配置项 `llamaBuild`（默认空 = 内置 `b13070`），用来钉版本或升版本，不用改代码。
+- 测试：`.test-runtime.mjs`（工作区，未入仓库）用假 `ctx` 起真实下载，36,641,397 字节 → 解包 → `bin/llama-server` → `--version` 得到 `version: 1.1.1-dev (build 13070, commit b40e0def7)`，`status.serverExeFound` 由 false 变 true；`ui-runtime.mjs`（jsdom）断言「缺运行时提示 → 按钮 → 进度 → 装上后按钮消失」四条全绿。

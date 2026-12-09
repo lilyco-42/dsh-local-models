@@ -75,6 +75,37 @@ deepseek-r1-qwen-7b 4.4G 带推理
 
 实测（本机千兆宽带，AMD 780M）：hf-mirror 396MB 约 18s（≈22MB/s），ModelScope 1.1GB 约 95s（≈12MB/s）。
 
+### 没有 llama-server？面板里直接装
+
+插件装好后，如果本机还没有 `llama-server`，面板顶部会自己说出来，并给一个按钮：
+
+```
+还没有可用的 llama-server。已查找：插件配置 serverExe、环境变量 LLAMA_SERVER、
+<模型目录>/bin/llama-server、PATH。
+[下载运行时（约 40 MB）]  下载 18.2 MB
+```
+
+点下去，宿主按「平台 + 架构 + 探测到的后端」从 llama.cpp releases 取对应资产：
+
+| 平台 | 后端 | 资产 |
+| --- | --- | --- |
+| Linux x64 | vulkan / rocm / cuda / cpu | `bin-ubuntu-vulkan-x64` / `bin-ubuntu-rocm-<ver>-x64` / `bin-ubuntu-cuda-<ver>-x64` / `bin-ubuntu-x64` |
+| Linux arm64 | cpu | `bin-ubuntu-arm64` |
+| macOS arm64 / x64 | metal | `bin-macos-arm64` / `bin-macos-x64` |
+| Windows x64 | vulkan / cuda / cpu | `bin-win-vulkan-x64` / `bin-win-cuda-<ver>-x64` / `bin-win-cpu-x64` |
+| Windows arm64 | cpu | `bin-win-cpu-arm64` |
+
+下载先走 GitHub，被墙时自动换 `gh-proxy.com` / `ghfast.top`；解包（tar.gz 或 zip）、连 `libggml*` 一起放进 `<模型目录>/bin/`、`chmod 755`、跑一次 `--version` 校验，全部在后台完成，面板显示阶段与字节数。装完 `resolveServerExe()` 立刻能找到它，不用改配置、不用重启。
+
+固定版本用 `llamaBuild`：
+
+```yaml
+config:
+  llamaBuild: b13070     # 留空跟随插件内置版本
+```
+
+命令行安装（`install.sh`）走同一张表，两种装法不会给出不同的二进制。
+
 ### 手动安装
 
 自己准备 `llama-server`（[llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases)），或在 profile 里声明插件：
