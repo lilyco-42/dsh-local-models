@@ -364,3 +364,12 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 3. 报告刻意不含密钥明文：模型的 `apiKey` 只以 `hasKey: true/false` 出现；售卖代理只报端口与密钥数量。诊断报告天然会被贴到公开 issue，这一条是硬约束。
 4. `llama-server` 一栏打印**解析后**的路径而不是配置值：`serverExe` 为空时二进制可能来自 `$LLAMA_SERVER`、`<模型目录>/bin` 或 PATH，用户看到空字符串会以为没装。
 5. 每个模型带 `launchFailures` / `providerIssues` 两条原因，正是面板卡片上那两行红字的来源——报告与界面同一份状态，不会出现「面板说 A、日志说 B」。
+
+### 诊断的「下一步」：按状态给一条，不写通用 FAQ
+
+1. `diagnoseNextSteps({platform, serverExeFound, hardware, models, provider})` 是纯函数，输入就是报告里那些字段，输出是建议数组——面板、报告、测试三处共用同一份措辞。
+2. 平台差异只放在真正有差异的地方：Windows 的「没有 PowerShell 就手动解压 zip」和 Linux 的「`ldd` 看缺库」互斥出现；macOS 上不提示切 `cuda`（统一内存没有独显可切）。
+3. 单模型停着写「唯一的模型正停着」，多模型才写「N 个模型都停着」——「有 1 个模型都停着」这种文案会让用户以为面板数错了。
+4. 全都正常时只输出一行「没有发现明显问题」：一屏臆测的建议比没有建议更消耗信任。
+5. 报告可下载为 `.md`（浏览器端 Blob，不经过宿主），因为粘贴板会被聊天工具折行、被工单系统转义。
+6. `tailLog` 现在只读文件末尾 `maxBytes`（`handle.read` + offset），不再把整份日志读进内存：一个跑了整周的 `server-*.log` 可能是几百 MB。窗口起点落在行中间时丢掉第一段残行，否则报告里会出现半行日志和半个 UTF-8 字符。

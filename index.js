@@ -11,8 +11,9 @@
  */
 
 import { appendFileSync, closeSync, createWriteStream, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
-import { chmod, copyFile, readFile, readdir, rename, rm, stat, unlink } from 'node:fs/promises'
+import { chmod, copyFile, open, readFile, readdir, rename, rm, stat, unlink } from 'node:fs/promises'
 import { Readable } from 'node:stream'
+import { Buffer } from 'node:buffer'
 import { freemem, homedir, networkInterfaces, totalmem } from 'node:os'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { basename, delimiter, dirname, extname, join } from 'node:path'
@@ -733,13 +734,65 @@ async function detectVramMiB() {
  * days leaves a log far bigger than anything worth pasting into an issue.
  */
 export async function tailLog(file, lines = 60, maxBytes = 256 * 1024) {
+  let handle = null
   try {
-    const text = await readFile(file, 'utf8')
-    const body = text.length > maxBytes ? text.slice(-maxBytes) : text
+    handle = await open(file, 'r')
+    const { size } = await handle.stat()
+    const length = Math.min(size, maxBytes)
+    const buffer = Buffer.alloc(length)
+    await handle.read(buffer, 0, length, size - length)
+    let body = buffer.toString('utf8')
+    // The window starts at an arbitrary byte, so the first line is usually a
+    // fragment; drop it rather than show half a line (and half a UTF-8 char).
+    if (size > length) {
+      const cut = body.indexOf('\n')
+      if (cut >= 0) body = body.slice(cut + 1)
+    }
     return body.split('\n').slice(-lines).join('\n')
   } catch {
     return ''
+  } finally {
+    if (handle) await handle.close().catch(() => {})
   }
+}
+
+// Advice that depends on what the report actually says: a Windows user with no
+// PowerShell needs a different next step than a Linux user whose backend fell
+// back to CPU. Pure so the order and wording stays testable.
+export function diagnoseNextSteps(input = {}) {
+  const { platform = process.platform, serverExeFound = true, hardware = {}, models = [], provider = null } = input
+  const steps = []
+  if (!serverExeFound) {
+    steps.push('没有找到 llama-server：在面板点「下载运行时」，或在仓库目录执行 `bash install.sh`（Windows 用 Git Bash），也可以 `export LLAMA_SERVER=/绝对路径/llama-server`')
+    if (platform === 'win32') {
+      steps.push('Windows 解压靠 PowerShell 的 Expand-Archive；没有 PowerShell 就手动解压 `llama-*-bin-win-*-x64.zip`，把 `llama-server.exe` 和同目录 DLL 一起放进 <模型目录>/bin')
+    }
+    if (platform === 'linux') {
+      steps.push('Linux 下载成功但启动报缺库：装 `libvulkan1` + `mesa-vulkan-drivers`（Vulkan），或跑 `ldd llama-server | grep not.found` 看缺哪个')
+    }
+  }
+  if (!models.length) {
+    steps.push('还没有模型：在「市场」标签挑一个（Qwen3-0.6B 最小，约 400 MB），或执行 `bash install.sh --model qwen3-1.7b`')
+  }
+  if (models.length === 1 && !models[0].running) {
+    steps.push('唯一的模型正停着：点模型卡片上的「启动」；起不来的原因看上面的日志段')
+  } else if (models.length > 1 && models.every((m) => !m.running)) {
+    steps.push(`${models.length} 个模型都停着：点模型卡片上的「启动」；起不来的原因看上面每个模型的日志段`)
+  }
+  if ((hardware.backend ?? '') === 'cpu' && platform !== 'darwin') {
+    steps.push('当前按 CPU 预算推荐参数：有独立显卡时把配置里的 `backend` 改成 `cuda`（NVIDIA）或 `vulkan`（AMD/Intel）')
+  }
+  if (provider && provider.ok === false) {
+    steps.push(`模型选择器没接上：${provider.error}。重启 DSH 客户端后仍失败，请把这份报告贴到 issue`)
+  }
+  const budget = Number(hardware.vramMiB ?? 0)
+  if (budget > 0 && budget < 2048) {
+    steps.push(`可用预算只有约 ${Math.round(budget)} MiB：把上下文降到 8192、KV 选 q4_0，否则加载阶段就会失败`)
+  }
+  if (!steps.length) {
+    steps.push('没有发现明显问题：如果只是回答慢，把这份报告连同输入/输出 tok/s 一起贴出来')
+  }
+  return steps
 }
 async function readCmdline(pid) {
   try {
@@ -4260,6 +4313,8 @@ const saleInflight = new Map()
           if (m.providerIssue) lines.push(`  - 无法接入模型选择器：${m.providerIssue}`)
           if (m.launch) lines.push(`  - 参数：ctx ${m.launch.contextSize} · kv ${m.launch.kvType} · 层 ${m.launch.gpuLayers}${m.launch.disableThinking ? ' · 思考关闭' : ''}`)
         }
+        const steps = diagnoseNextSteps({ platform: process.platform, serverExeFound: Boolean(exe), hardware, models, provider: providerHost() })
+        lines.push('', '## 下一步', ...steps.map((step) => `- ${step}`))
         for (const m of models) {
           const tail = logs[m.id]
           if (!tail) continue
@@ -4277,6 +4332,7 @@ const saleInflight = new Map()
           node: process.version,
           sale,
           logs,
+          nextSteps: steps,
         }
       }
 

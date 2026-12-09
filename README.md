@@ -456,3 +456,14 @@ MIT
 - 每个模型的 `server-<id>.log` 尾部 60 行（按 256 KB 截断，一周的日志也不会撑爆粘贴框）
 
 报告里不含任何密钥明文（模型的 `apiKey` 只以 `hasKey` 布尔出现）。面板上「复制」直接进剪贴板。
+
+报告末尾有一段「下一步」，按报告本身的状态给建议，而不是一篇通用 FAQ：
+
+- 没找到 `llama-server` → 点「下载运行时」或 `bash install.sh`；Windows 额外说明没有 PowerShell 时怎么手动解压 zip
+- Linux 启动报缺库 → 装 `libvulkan1` / `mesa-vulkan-drivers`，或 `ldd llama-server | grep not.found`
+- 没有模型 / 模型全停 → 去市场挑最小那个，或点卡片上的「启动」
+- 后端落在 `cpu`（非 macOS）→ 有独显就把 `backend` 改成 `cuda` / `vulkan`
+- 预算 < 2048 MiB → 上下文降到 8192、KV 用 q4_0
+- 一切正常 → 只写一行「没有发现明显问题」，不硬凑建议
+
+报告可以「复制」，也可以「下载 .md」（浏览器下载，文件名带日期），贴到 issue 或聊天工具都不会被折行吃掉。

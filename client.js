@@ -789,6 +789,20 @@ window.__ModuleLoader__.load({
           () => setNotice({ kind: 'error', text: '复制失败，请手动选中文本' }),
         )
       }
+      // A file survives a browser tab closing, a clipboard timeout and a
+      // support channel that mangles long text.
+      const downloadDiagnosis = () => {
+        const blob = new Blob([diagnosis.report], { type: 'text/markdown;charset=utf-8' })
+        const href = URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        link.href = href
+        link.download = `dsh-local-models-diagnose-${new Date().toISOString().slice(0, 10)}.md`
+        document.body.appendChild(link)
+        link.click()
+        document.body.removeChild(link)
+        URL.revokeObjectURL(href)
+        setNotice({ kind: 'text', text: '诊断报告已下载' })
+      }
       const diagnoseBar = h('div', { style: { ...css.row, marginBottom: '10px' } },
         h('button', { style: css.btn(false), onClick: runDiagnose }, '诊断'),
         h('span', { style: css.mono }, '导出环境、模型参数与日志尾部，方便贴给维护者'),
@@ -799,6 +813,7 @@ window.__ModuleLoader__.load({
               h('div', { style: { flex: '1 1 auto' } }, '诊断报告'),
               h('div', { style: { display: 'flex', gap: '8px' } },
                 h('button', { style: css.btn(false), onClick: copyDiagnosis }, '复制'),
+                h('button', { style: css.btn(false), onClick: downloadDiagnosis }, '下载 .md'),
                 h('button', { style: css.btn(false), onClick: () => setDiagnosis(null) }, '关闭'),
               ),
             ),
