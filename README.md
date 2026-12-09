@@ -310,6 +310,7 @@ curl http://<你的地址>:8890/v1/chat/completions \
 | 客户自查 | `GET /account` 粘密钥看余额、额度、累计调用，不用写代码 |
 试一次：客户打开 `/try`，粘密钥、说一句话就能看到回答和这次扣了多少积分（读 `x-lain42-credits`）；页面直接打真实 `/v1/chat/completions`，密钥只留在这一页，不写 localStorage。
 换密钥：密钥泄漏时客户自己就能换——`POST /v1/rotate`（带旧密钥）或 `/account` 页的「换一把密钥」，旧密钥立即失效，余额、额度、累计用量全部保留；面板密钥行的「换一把」是卖家代换。
+全店排队上限：`saleMaxInflight`（面板「同时在途」框，0 = 不限）限制整个店铺同时在途的请求数，钱花不出去的时候也挡不住别人把队列排满；超了回 `503 queue_full` 并带 `retry-after: 3`，而不是让客户端等到 504 超时。
 | HTTPS | 配 `saleTlsCert` / `saleTlsKey` 即可直接对公网开 TLS，不必非挂反代（证书读不到时自动退回 http 并在面板说明原因） |
 | 导出 | 「导出流水 CSV」按钮，字段与 `sale-ledger.jsonl` 一致；含逗号的客户名按 RFC 4180 加引号 |
 | CORS | 允许任意来源与 `OPTIONS` 预检，浏览器里直接调也行 |

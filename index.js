@@ -95,6 +95,14 @@ export const saleDailyReached = (entry, day) => {
  * one request at a time, so a second batch job on the same key only queues
  * behind the first and slows everyone — reject it instead of pretending.
  */
+
+// One box, one queue: per-key concurrency cannot stop five keys from the same
+// customer arriving at once, so the shop needs a ceiling of its own.
+export const saleQueueFull = (inflight, limit) => {
+  const cap = Number(limit ?? 0)
+  if (!Number.isFinite(cap) || cap <= 0) return false
+  return Number(inflight ?? 0) >= cap
+}
 export const saleConcurrencyBlocked = (inflight, limit) => {
   const cap = Number(limit ?? 0)
   if (!Number.isFinite(cap) || cap <= 0) return false
@@ -402,6 +410,9 @@ const DEFAULTS = {
     { credits: 200, yuan: 20 },
   ],
   saleAutoStart: false,
+  // Shop-wide ceiling on in-flight calls. 0 = unlimited; one GPU usually
+  // wants 1-2 so a queue never builds up behind a single card.
+  saleMaxInflight: 0,
   threads: 8,
   startupTimeoutMs: 180000,
   // Attach a matching vision projector automatically. It costs the same VRAM
@@ -3053,6 +3064,18 @@ const saleInflight = new Map()
     saleRateHeaders(res, auth.rate)
     if (auth.error) return saleError(res, auth.error)
 
+    // A machine with one GPU cannot serve an unbounded queue: past the ceiling
+    // every request waits for a slot it will never get and the customer sees a
+    // 504 timeout instead of an honest 503.
+    if (!meRoute && !catalogRoute && !statementRoute && !rotateRoute) {
+      const live = [...saleInflight.values()].reduce((sum, n) => sum + n, 0)
+      // Read from the store, not the config: the seller changes it from the
+      // panel, and a restart to apply a number would drop every open socket.
+      const ceiling = Number(load().saleMaxInflight ?? cfg.saleMaxInflight ?? 0)
+      if (saleQueueFull(live, ceiling)) {
+        return saleError(res, { status: 503, code: 'queue_full', retryAfter: 3, message: '本店同时在途请求已达 ' + ceiling + ' 个，约 3 秒后重试' })
+      }
+    }
     // Hold one slot for the whole life of the response. 'close' fires for a
     // finished body and for a hung-up client alike, so the slot cannot leak —
     // unlike a decrement in the settle path, which an abort could skip.
@@ -3077,6 +3100,8 @@ const saleInflight = new Map()
         rpm: view.rpm,
         concurrency: view.concurrency,
         inflight: view.inflight,
+        queue_max: Number(load().saleMaxInflight ?? cfg.saleMaxInflight ?? 0),
+        queue_live: [...saleInflight.values()].reduce((sum, n) => sum + n, 0),
         requests: view.requests,
         prompt_tokens: view.promptTokens,
         completion_tokens: view.completionTokens,
@@ -3265,7 +3290,8 @@ const saleInflight = new Map()
         '<tr><td><code>model_not_found</code></td><td>404</td><td>模型不存在或没在跑</td></tr>' +
         '<tr><td><code>too_large</code></td><td>413</td><td>请求体超过卖家设定的上限</td></tr>' +
         '<tr><td><code>rate_limited</code> / <code>too_many_inflight</code></td><td>429</td><td>超出每分钟次数或在途请求上限</td></tr>' +
-        '<tr><td><code>upstream_timeout</code></td><td>504</td><td>模型在超时时间内没有回应</td></tr>' +
+        '<tr><td><code>queue_full</code></td><td>503</td><td>本店同时在途请求已满，按 <code>retry-after</code> 秒后重试</td></tr>' +
+      '<tr><td><code>upstream_timeout</code></td><td>504</td><td>模型在超时时间内没有回应</td></tr>' +
         '<tr><td><code>key_expired</code></td><td>403</td><td>密钥到期了，联系卖家续期（余额和对账单仍可查看）</td></tr>' +
           '<tr><td><code>upstream_auth</code></td><td>502</td><td>本机模型拒绝了插件持有的密钥（卖家侧问题，不是你的密钥）</td></tr>' +
       '</table>',
@@ -3614,6 +3640,10 @@ const saleInflight = new Map()
       pricing: salePrice(state),
       topupNote: state.saleTopupNote ?? cfg.saleTopupNote ?? '',
       autoStart: saleAutoStartOn(state),
+      queue: {
+        max: Number(state.saleMaxInflight ?? cfg.saleMaxInflight ?? 0),
+        live: [...saleInflight.values()].reduce((sum, n) => sum + n, 0),
+      },
       keys: saleKeys(state).map(saleView),
       topups: (Array.isArray(state.saleTopups) ? state.saleTopups : []).slice(-20).reverse(),
       // What /v1/models will answer, so the panel can show the same list.
@@ -5103,6 +5133,15 @@ const saleInflight = new Map()
       }
 
       // Load a stopped model on demand for a paying call.
+      // The shop-wide ceiling: how many calls may be in flight at once.
+      case 'saleQueueSet': {
+        const state = load()
+        const next = Number(args.max)
+        if (!Number.isInteger(next) || next < 0 || next > 64) return { ok: false, error: '同时在途上限要是 0 到 64 的整数（0 = 不限）' }
+        state.saleMaxInflight = next
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
       case 'saleAutoStartSet': {
         const state = load()
         state.saleAutoStart = Boolean(args.enabled)
