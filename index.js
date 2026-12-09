@@ -118,6 +118,67 @@ export const saleDaysLeft = (entry, now = Date.now()) => {
   return Math.ceil((at - Number(now)) / 86400000)
 }
 
+/**
+ * Who is worth a message today. A seller with twenty keys cannot read the whole
+ * ledger every morning, so this collapses it into a short list with one reason
+ * each, ordered by urgency: the money is already gone, then deadlines pass,
+ * then silence (a customer who stopped calling is the cheapest one to win back).
+ */
+export const FOLLOW_UP_ORDER = ['broke', 'expired', 'quota_done', 'expiring', 'low_credits', 'idle', 'never_used']
+
+export function saleFollowUps({ keys = [], rows = [], now = Date.now(), soonDays = 3, idleDays = 14, lowCredits = 0.5 } = {}) {
+  const lastCall = new Map()
+  for (const row of rows) {
+    const id = row?.keyId
+    if (!id) continue
+    // Ledger rows store an ISO timestamp; older hand-edited ones may be epoch.
+    const at = Date.parse(row.at) || Number(row.at) || 0
+    if (at > (lastCall.get(id) ?? 0)) lastCall.set(id, at)
+  }
+  const out = []
+  for (const entry of keys) {
+    if (!entry || entry.disabled) continue
+    const credits = entry.credits == null ? null : Number(entry.credits)
+    const daysLeft = saleDaysLeft(entry, now)
+    const at = lastCall.get(entry.id) ?? 0
+    const created = Date.parse(entry.createdAt ?? '') || now
+    let reason = ''
+    // One reason per key: the first that applies is the one worth saying.
+    if (credits != null && credits <= 0) reason = 'broke'
+    else if (daysLeft != null && daysLeft < 0) reason = 'expired'
+    else if (entry.quota != null && Number(entry.spent ?? 0) >= Number(entry.quota)) reason = 'quota_done'
+    else if (daysLeft != null && daysLeft <= soonDays) reason = 'expiring'
+    else if (credits != null && credits <= lowCredits) reason = 'low_credits'
+    else if (Number(now) - (at || created) > idleDays * 86400000) reason = at ? 'idle' : 'never_used'
+    if (!reason) continue
+    out.push({ id: entry.id, label: entry.label, prefix: entry.prefix, reason, credits, daysLeft, lastAt: at || null })
+  }
+  out.sort((one, two) => FOLLOW_UP_ORDER.indexOf(one.reason) - FOLLOW_UP_ORDER.indexOf(two.reason))
+  return out
+}
+
+/** One sentence the seller can paste into a chat window; no dashboard dump. */
+export const saleFollowUpText = (one) => {
+  const who = one?.label || '你好'
+  const money = one?.credits == null ? '按次计费' : `余额 ${Number(one.credits).toFixed(6)} 积分`
+  switch (one?.reason) {
+    case 'broke':
+      return `${who}，你的密钥余额已用完（${money}），充值后即可继续调用。`
+    case 'expired':
+      return `${who}，你的密钥已到期，${money} 仍然保留，续期后立刻可用。`
+    case 'quota_done':
+      return `${who}，本周期额度已用完，${money} 还在，重置额度后可以继续。`
+    case 'expiring':
+      return `${who}，你的密钥 ${one.daysLeft} 天后到期，${money}，需要续期吗？`
+    case 'low_credits':
+      return `${who}，你的密钥余额只剩 ${money.replace('余额 ', '')}，建议提前充值。`
+    case 'idle':
+      return `${who}，你有两周没调用了，${money} 还在，需要调整模型或额度吗？`
+    default:
+      return `${who}，你的密钥建好之后还没用过，${money}，需要我帮你跑一个示例吗？`
+  }
+};
+
 /** The rotated ledger files older than the retention window, oldest last. */
 export const ledgerSegmentsToDelete = (names, keep = 12) =>
   names
@@ -4284,6 +4345,14 @@ const saleInflight = new Map()
       }
 
       // Seller's daily report: the panel's overview, answered from the ledger.
+      case 'saleFollowUps': {
+        const state = load()
+        const list = saleFollowUps({ keys: saleKeys(state), rows: saleLedgerRows() }).map((one) => ({
+          ...one,
+          text: saleFollowUpText(one),
+        }))
+        return { ok: true, list }
+      }
       case 'saleReport': {
         const rows = saleLedgerRows()
         const empty = { today: { calls: 0, credits: 0, tokens: 0 }, days: [], top: [], total: { calls: 0, credits: 0 } }

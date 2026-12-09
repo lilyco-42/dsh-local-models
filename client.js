@@ -1779,6 +1779,8 @@ window.__ModuleLoader__.load({
       const [pricing, setPricing] = React.useState({ input: '', output: '' })
       const [ledger, setLedger] = React.useState([])
       const [report, setReport] = React.useState(null)
+      // Who needs a message today: money gone, deadline passing, or silence.
+      const [follow, setFollow] = React.useState([])
 
       const refresh = React.useCallback(() => {
         void call({ op: 'sale' }).then((r) => {
@@ -1789,6 +1791,9 @@ window.__ModuleLoader__.load({
         })
         void call({ op: 'saleReport' }).then((r) => {
           if (r.ok) setReport(r.report)
+        })
+        void call({ op: 'saleFollowUps' }).then((r) => {
+          if (r.ok) setFollow(r.list ?? [])
         })
       }, [])
 
@@ -2031,6 +2036,9 @@ window.__ModuleLoader__.load({
 
       // "剩 3 天" reads better than a timestamp, and "已过期" must be loud:
       // the customer already got 403 by the time the seller opens this panel.
+      // One short label per follow-up reason; the sentence itself comes from the host.
+      const FOLLOW_LABELS = { broke: '余额用完', expired: '已到期', quota_done: '额度用完', expiring: '快到期', low_credits: '余额偏低', idle: '两周没调用', never_used: '建好还没用过' }
+
       const expiryText = (entry) => {
         if (!entry.expiresAt) return '永久'
         const left = Math.ceil((Number(entry.expiresAt) - Date.now()) / 86400000)
@@ -2317,6 +2325,21 @@ window.__ModuleLoader__.load({
                     item.balance == null ? '' : ' · 余 ' + Number(item.balance).toFixed(6),
                   ].join('')),
                 ),
+              )),
+            )
+          : null,
+        follow.length
+          ? h('div', { style: { marginTop: '14px' } },
+              h('div', { style: { ...css.mono, marginBottom: '6px' } }, `该联系谁（${follow.length}）`),
+              ...follow.slice(0, 8).map((one) => h('div', { key: one.id, style: css.row },
+                h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
+                  h('div', null, `${one.label || '未命名'} · ${FOLLOW_LABELS[one.reason] ?? one.reason}`),
+                  h('div', { style: css.mono }, one.text),
+                ),
+                h('button', { style: css.btn(false), onClick: () => copyText(one.text) }, '复制文案'),
+                one.reason === 'expired' || one.reason === 'expiring'
+                  ? h('button', { style: css.btn(false), onClick: () => extend(one, 30) }, '续 30 天')
+                  : null,
               )),
             )
           : null,

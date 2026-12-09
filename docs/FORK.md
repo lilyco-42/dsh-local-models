@@ -427,3 +427,11 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 到期**不清余额**：`403 key_expired` 只是拒绝调用，`credits` 原样保留。续期（`saleKeyExpire {id, days}`）立刻可用，卖月卡不用退款再收一次。`days: 0` 表示改回永久。
 - 试用券也带租期：`saleTrialDays` 默认 7 天，`/v1/trial` 的 offer 与发放结果都带 `days` / `expires_at`。免费额度和免费时间一起用完，比只限额度更像真实试用。
 - 测试里不睡 30 天：把 `saleKeys[0].expiresAt` 改到昨天再写回 `models.json` 就能看到真实过期路径（插件每次请求都重新 `load()`）。
+### 「该联系谁」：把流水变成一句话
+
+- 卖家的真问题不是没有数据，而是每天早上不知道**先看谁**。`saleFollowUps({ keys, rows, now, soonDays = 3, idleDays = 14, lowCredits = 0.5 })` 把密钥表与流水折成一张短清单，按 `FOLLOW_UP_ORDER`（`broke` → `expired` → `quota_done` → `expiring` → `low_credits` → `idle` → `never_used`）排序：钱已经没了的最急，期限过了的其次，沉默的客户最容易赢回来。
+- **每把密钥只报一个原因**：同时「余额低 + 快到期」的客户，先说哪个才不啰嗦？先说到期——余额可以下次充值补，到期就调不通了。多原因会让清单变成第二个流水表，那就白做了。
+- 流水里的 `at` 是 ISO 字符串（历史上有过手写的 epoch），解析顺序 `Date.parse(row.at) || Number(row.at) || 0`；只取每把密钥的**最后一次**调用判断沉默，不是算总量——一个月调用一万次然后停两周，和一直没调用，处理方式不一样。
+- `never_used` 有「建好一天就催」的坑：要求 `createdAt` 也超过 `idleDays`，否则新建密钥会立刻出现在清单上。
+- 文案由宿主生成（`saleFollowUpText`），面板只负责复制：一句话里必须带**余额数字**和**天数**，因为客户看到的第一反应是「我还有多少 / 我还能用几天」。`undefined` 出现在催费话术里比不催更糟，测试专门断言这一点。
+- 面板只显示前 8 条：清单的用途是「今天联系几个」，不是「导出全部」——要全量有流水 CSV。
