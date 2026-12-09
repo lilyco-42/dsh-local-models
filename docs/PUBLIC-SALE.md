@@ -171,6 +171,10 @@ node tools/serve-sale.mjs \
 - `--key <label>` 只用于第一次开张：签发并把明文打到 stdout（也进 journal），之后从面板或再跑一次拿新密钥。
 - 仓库自带 `deploy/dsh-local-model-sale.service`，`cp` 到 `~/.config/systemd/user/` 后 `systemctl --user enable --now dsh-local-model-sale`。
 
+- `--trial` 打开自助试用：陌生人 `POST /v1/trial {"email":"…"}` 就能领一把密钥（每邮箱一次、每地址一天一次），落地页会多出「免费试用」段。`--trial-credits` / `--trial-daily` / `--trial-rpm` 决定送多少分、日上限与每分钟次数（默认 0.5 / 0.1 / 5）。
+- `--buy` 打开自助购买：`/buy` 列套餐、下单、查单，落地页会多出「买更多积分」段。`--buy-note` 是付款方式（会印在 `/buy`、落地页和 `/v1/buy` 的 `pay` 字段里），`--plans 10:1,50:5,200:20` 是「积分:元」套餐表。没有 `--buy` 时 `/buy` 显示「暂未开放购买」而不是一个填完才报错的表单。
+- 两个开关都关的节点只能靠自己发密钥；都开的节点对陌生人是完整闭环：落地页 → 领试用 → 调用 → 余额见底 → `/buy` 下单 → 卖家确认收款 → 页面上取密钥。本机实测：试用 0.2 积分打一轮对话后剩 0.19868，重复邮箱 409 `trial_email_used`，同一地址换邮箱 429 `trial_ip_used`；下单 10 积分/1 元拿到 `ORDMXG72UI6-KADL`（pending），查单 200。
+
 ## 真实配置：pingap 的 `/sale/` 前缀
 
 这台机器上跑通的配置（`/etc/pingap.toml`，`--autoreload` 生效后无需重启）：

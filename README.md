@@ -342,10 +342,14 @@ curl http://<你的地址>:8890/v1/chat/completions \
 ```bash
 node tools/serve-sale.mjs --store ~/.dsh-sale/local-models --port 8890 \
   --server-exe /opt/llama.cpp/build/bin/llama-server \
-  --public-url https://api.example.com/v1 --enable --start <模型 id>
+  --public-url https://api.example.com/v1 --enable \
+  --trial --trial-credits 0.2 --buy --buy-note "微信转账后联系卖家确认" \
+  --plans "10:1,50:5,200:20" --start <模型 id>
 ```
 
 它用同一份插件代码，但只装载 HTTP 那一半：没有 slots、没有面板。`--store` 请指向**独立目录**（桌面应用那份的端口会打架），`deploy/dsh-local-model-sale.service` 可直接放进 `~/.config/systemd/user/`。
+
+`--trial` 让陌生人在落地页领一把试用密钥（每邮箱一次、每地址一天一次），`--buy` 让 `/buy` 真的能下单——两个开关都开，陌生人的路径就是完整的：落地页 → 领试用 → 调用 → 余额见底 → 下单 → 卖家确认收款 → 页面取密钥。只开试用不开购买是死路：客户用完积分没有地方付钱。
 
 ### 计费：积分、余额、限速
 

@@ -3611,6 +3611,7 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
   const saleLanding = (state) => {
     const esc = (value) => String(value ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch])
     const trial = trialCfg(state)
+    const buy = buyCfg(state)
     const price = salePrice(state)
     const base = (state.salePublicUrl || cfg.salePublicUrl || saleAddresses()[0] || '').replace(/\/v1$/, '')
     const rows = state.models
@@ -3632,8 +3633,11 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
         ? `<h2>免费试用</h2><p>每把密钥送 ${esc(trial.credits)} 积分，日上限 ${esc(trial.dailyQuota)}，${esc(trial.rpm)} 次/分。</p>`
           + `<pre>curl -X POST ${esc(base)}/v1/trial -H 'content-type: application/json' -d '{"email":"you@example.com"}'</pre>`
         : '',
+      buy.enabled
+        ? `<h2>买更多积分</h2><p>${buy.note ? esc(buy.note) + '。' : ''}打开 <a href="/buy">/buy</a> 选套餐下单，转账后卖家确认收款，密钥在页面上只显示一次。</p>`
+        : '',
       '<h2>余额与自助服务</h2>',
-      `<p>带同一把密钥调用 <code>GET /v1/me</code> 可查余额、额度、累计用量和这把密钥的价格；<code>GET /v1/statement</code> 返回 Markdown 对账单。不想写代码就打开 <a href="/try">/try</a> 发一句话试试，或 <a href="/account">/account</a> 看余额。</p>`,
+      `<p>带同一把密钥调用 <code>GET /v1/me</code> 可查余额、额度、累计用量和这把密钥的价格；<code>GET /v1/statement</code> 返回 Markdown 对账单。不想写代码就打开 <a href="/try">/try</a> 发一句话试试，<a href="/account">/account</a> 看余额与对账单；还没有密钥就先看上面的免费试用，或到 <a href="/buy">/buy</a> 买。</p>`,
       '<h2>服务说明</h2>',
       '<ul>',
       '  <li>模型跑在本机显卡上，同一时刻只处理一个请求：多出来的请求在模型侧排队，不会丢。</li>',
@@ -3888,6 +3892,17 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
   const saleBuyPage = (state) => {
     const buy = buyCfg(state)
     const esc = (value) => String(value ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch])
+    // A closed shop should say so on its own page: the form would only fail
+    // after the customer typed an address and picked a plan.
+    if (!buy.enabled) {
+      return [
+        '<!doctype html><meta charset="utf-8"><title>暂未开放购买</title>',
+        '<style>body{font:15px/1.6 system-ui,sans-serif;max-width:560px;margin:60px auto;padding:0 16px;color:#1b1b1f}</style>',
+        '<h1>暂未开放购买</h1>',
+        '<p>这个站点目前没有开放自助购买。如果你已经付款，直接联系卖家补发密钥即可。</p>',
+        '<p><a href="/">看看价格</a> · <a href="/account">查余额</a></p>',
+      ].join('')
+    }
     const rows = buy.plans
       .map((one, index) => '<label class="plan"><input type="radio" name="plan" value="' + esc(one.credits) + '"' + (index === 0 ? ' checked' : '') + '> ' + esc(one.credits) + ' 积分 · ' + esc(one.yuan) + ' 元</label>')
       .join('')
@@ -5449,7 +5464,19 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
       }
 
       // Trial offer: turn it on, price it, or forget who already took one.
-      case 'saleTrialSet':
+      case 'saleTrialSet': {
+        const state = load()
+        const saved = state.saleTrial && typeof state.saleTrial === 'object' ? { ...state.saleTrial } : {}
+        const num = (value) => (value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value))
+        if ('enabled' in args) saved.enabled = Boolean(args.enabled)
+        if ('credits' in args) saved.credits = Math.max(0, num(args.credits) ?? 0)
+        if ('dailyQuota' in args) saved.dailyQuota = Math.max(0, num(args.dailyQuota) ?? 0)
+        if ('rpm' in args) saved.rpm = Math.max(0, Math.floor(num(args.rpm) ?? 0))
+        if ('days' in args) saved.days = Math.max(1, Math.floor(num(args.days) ?? 7))
+        state.saleTrial = saved
+        save(state)
+        return { ok: true, trial: trialCfg(state), sale: saleState() }
+      }
       // Purchases: the seller confirms money by hand, then the key exists.
       case 'saleBuySet': {
         const state = load()
@@ -5537,18 +5564,7 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
       }
       case 'saleTrialReset': {
         const state = load()
-        if (op === 'saleTrialReset') {
-          state.saleTrials = []
-          save(state)
-          return { ok: true, sale: saleState() }
-        }
-        const saved = state.saleTrial && typeof state.saleTrial === 'object' ? { ...state.saleTrial } : {}
-        const num = (value) => (value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value))
-        if ('enabled' in args) saved.enabled = Boolean(args.enabled)
-        if ('credits' in args) saved.credits = num(args.credits)
-        if ('dailyQuota' in args) saved.dailyQuota = num(args.dailyQuota)
-        if ('rpm' in args) saved.rpm = num(args.rpm)
-        state.saleTrial = saved
+        state.saleTrials = []
         save(state)
         return { ok: true, sale: saleState() }
       }
