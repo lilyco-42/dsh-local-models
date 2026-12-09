@@ -555,6 +555,33 @@ curl -si http://127.0.0.1:8890/v1/chat/completions -H 'Authorization: Bearer sk-
 - 模型、上下文、端口这些必需参数永远不在可丢名单里，日志没报参数问题时不做任何重试
 
 比升级二进制更省事，也比让用户去读三千行 ggml 日志更靠谱。想让所有参数都生效，仍然推荐面板里的「下载运行时」装内置的 b13070。
+## 从零开店：一条命令
+
+一台没装 llama-server、没有任何模型的机器，到能收钱：
+
+```bash
+node tools/serve-sale.mjs \
+  --store ~/.dsh-sale/local-models \
+  --port 8890 \
+  --ensure-runtime \
+  --download qwen3-0.6b \
+  --start qwen3-0.6b \
+  --enable \
+  --public-url https://api.example.com/v1 \
+  --key demo --credits 5
+```
+
+三个「补缺」开关，缺什么补什么：
+
+- `--ensure-runtime`：找不到 llama-server 就按本机后端（metal / cuda / vulkan / rocm / cpu）下载内置版本到 `<store>/bin`，装完就地跑 `--version` 验证
+- `--download <别名>`：从内置 23 条目录挑一个，走国内镜像；文件已经在就跳过，不会重复下 400 MB
+- `--start` 接受目录别名（`qwen3-0.6b`），不必去 `models.json` 里抄 `m_` 开头的 id
+
+最后打印客户能直接用的 base URL（本机所有网卡都列出来）、密钥与可售模型；密钥只显示一次。
+
+实测（AMD 780M + Vulkan）：装运行时约 12 秒、下 Qwen3-0.6B（396 MB）约 4 分钟、启动约 2 秒；之后 `curl /v1/models`、`/v1/chat/completions`、`/v1/me` 全通，响应头带 `x-sale-credits`。
+
+在已有存储上重跑只会做还缺的那几步，可以放心写进 systemd 的 `ExecStart`。
 ## 推荐参数是怎么算的
 
 不是查表，是按你的显卡和文件实际声明的结构算出来的：

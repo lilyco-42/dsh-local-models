@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 const repo = new URL('..', import.meta.url).pathname
-const { pickRuntimeAsset, runtimeAssetName, runtimeAssetPattern } = await import('file://' + repo + '/index.js')
+const { pickRuntimeAsset, pickRuntimeAssetInfo, runtimeAssetName, runtimeAssetPattern } = await import('file://' + repo + '/index.js')
 
 const BUILD = 'b13070'
 
@@ -76,4 +76,23 @@ test('a name that only matches cudart leaves nothing to pick', () => {
 test('unsupported platform is a null pattern, not a crash', () => {
   assert.equal(runtimeAssetPattern('freebsd', 'x64', 'cpu'), null)
   assert.equal(runtimeAssetName(BUILD, 'freebsd', 'x64', 'cpu'), null)
+})
+test('the download URL comes from the release asset, not from a string', () => {
+  const assets = [
+    { name: 'cudart-llama-b13070-bin-ubuntu-cuda-12.8-x64.tar.gz', browser_download_url: 'https://example.invalid/cudart', size: 1 },
+    { name: 'llama-b13070-bin-ubuntu-vulkan-x64.tar.gz', browser_download_url: 'https://example.invalid/llama', size: 2 },
+  ]
+  const hit = pickRuntimeAssetInfo(assets, runtimeAssetPattern('linux', 'x64', 'vulkan'))
+  assert.deepEqual(hit, { name: 'llama-b13070-bin-ubuntu-vulkan-x64.tar.gz', url: 'https://example.invalid/llama' })
+})
+
+test('an asset without a URL still yields its name, so the proxies can try', () => {
+  const hit = pickRuntimeAssetInfo([{ name: 'llama-b13070-bin-ubuntu-x64.tar.gz' }], runtimeAssetPattern('linux', 'x64', 'cpu'))
+  assert.equal(hit.name, 'llama-b13070-bin-ubuntu-x64.tar.gz')
+  assert.equal(hit.url, '')
+})
+
+test('nothing matched means null, not an asset named undefined', () => {
+  assert.equal(pickRuntimeAssetInfo([{ name: 'something-else.zip' }], runtimeAssetPattern('linux', 'x64', 'vulkan')), null)
+  assert.equal(pickRuntimeAssetInfo([], /x/), null)
 })
