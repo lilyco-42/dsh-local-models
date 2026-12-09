@@ -1651,6 +1651,7 @@ window.__ModuleLoader__.load({
       const [label, setLabel] = React.useState('')
       const [credits, setCredits] = React.useState('')
       const [rpm, setRpm] = React.useState('')
+      const [quota, setQuota] = React.useState('')
       const [fresh, setFresh] = React.useState(null)
       const [pricing, setPricing] = React.useState({ input: '', output: '' })
       const [ledger, setLedger] = React.useState([])
@@ -1689,9 +1690,11 @@ window.__ModuleLoader__.load({
         setNotice(null)
         setFresh(null)
         // Empty means unmetered; a number caps what this key may spend.
-        const quota = credits.trim() === '' ? null : Number(credits)
+        const balanceCap = credits.trim() === '' ? null : Number(credits)
         const limit = rpm.trim() === '' ? 0 : Number(rpm)
-        void call({ op: 'saleKeyCreate', label, credits: quota, rpm: limit }).then((r) => {
+        // Spend cap for one billing period; reset by 「归零」 when the period rolls over.
+        const periodQuota = quota.trim() === '' ? null : Number(quota)
+        void call({ op: 'saleKeyCreate', label, credits: balanceCap, rpm: limit, quota: periodQuota }).then((r) => {
           setBusy(false)
           if (!r.ok) return setNotice(r.error ?? '创建失败')
           setSale(r.sale)
@@ -1699,6 +1702,7 @@ window.__ModuleLoader__.load({
           setLabel('')
           setCredits('')
           setRpm('')
+          setQuota('')
         })
       }
 
@@ -1711,6 +1715,13 @@ window.__ModuleLoader__.load({
       const flip = (entry) => {
         void call({ op: 'saleKeyToggle', id: entry.id, disabled: !entry.disabled }).then((r) => {
           if (r.ok) setSale(r.sale)
+        })
+      }
+
+      const resetQuota = (entry) => {
+        void call({ op: 'saleKeyReset', id: entry.id }).then((r) => {
+          if (r.ok) setSale(r.sale)
+          else setNotice(r.error ?? '归零失败')
         })
       }
 
@@ -1773,8 +1784,12 @@ window.__ModuleLoader__.load({
             entry.lastCost && entry.credits != null
               ? ` · 约还能跑 ${Math.floor(Number(entry.credits) / Math.max(entry.lastCost, 1e-9))} 次`
               : '',
+            entry.quota == null
+              ? ''
+              : ` · 本周期 ${Number(entry.spent ?? 0).toFixed(6)} / ${Number(entry.quota).toFixed(6)} 积分`
           ].join('')),
         ),
+        entry.quota == null ? null : h('button', { style: css.btn(false), onClick: () => resetQuota(entry) }, '归零'),
         h('button', { style: css.btn(false), onClick: () => topUp(entry, 100) }, '+100'),
         h('button', { style: css.btn(false), onClick: () => flip(entry) }, entry.disabled ? '启用' : '停用'),
         h('button', { style: css.btn(false), onClick: () => drop(entry) }, '删除'),
@@ -1841,6 +1856,12 @@ window.__ModuleLoader__.load({
             placeholder: '次/分，空=不限',
             onChange: (event) => setRpm(event.target.value),
             style: { ...css.tierInput, width: '120px' },
+          }),
+          h('input', {
+            value: quota,
+            placeholder: '额度/周期，空=不限',
+            onChange: (event) => setQuota(event.target.value),
+            style: { ...css.tierInput, width: '130px' },
           }),
           h('button', { style: css.btn(false), disabled: busy, onClick: create }, '新建密钥'),
         ),

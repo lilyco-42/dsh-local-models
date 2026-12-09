@@ -188,6 +188,12 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 面板：模型列表为空时，「添加本地模型」下面多一个「一键试用（自动装运行时 + 下载 Qwen3-0.6B + 启动）」，运行中显示阶段与字节；失败显示宿主原话。
 - 实测（AMD 780M / Vulkan / 临时 DSH_HOME）：`status.provider.ok = true` → quickstart 下载 396,705,472 字节 → `stage=done「完成：模型已启动并接入模型选择器」` → `running[0].port=8500` → `/health {"status":"ok"}` → provider 只有一条 `local-m-b906275f-…`。把假 ctx 的配置编辑器换成没有 `llm-pi-ai` 行的版本后：`provider = {ok:false, error:"宿主里没有 llm-pi-ai 配置行…"}`、`providerIssues = {"m_b906275f-…":"找不到 llm-pi-ai 配置行，无法自动注册"}`。
 - 教训：后台任务的「完成」必须定义成调用方能依赖的状态（文件在盘上**且**已登记），否则任何 watcher 都会和它抢同一个写入。
+### 额度：周期花费到顶就停
+
+- 密钥字段 `quota`（null=不限）与 `spent`（本周期累计花费），判定收在导出的纯函数 `saleQuotaReached(entry)` 里，`test/sale-quota.test.mjs` 4 条覆盖边界（相等算到顶、缺 `spent` 当 0 而不是 NaN）。
+- `saleAuthorize` 的顺序是 rpm → 额度 → 余额：拒绝必须零成本，额度用完不能先扣钱再报错。
+- `saleKeyReset` 只清 `spent`，不动 `credits`——余额是钱，额度是周期，混在一起月底对不上账。
+
 ### 对外销售：每客户一把密钥（`salePort`）
 
 - llama-server 只认一个 `--api-key`，所以「多人各一把」必须在它前面放代理。插件自己在 `salePort`（默认 8890）起一个 `node:http` 服务，监听 `0.0.0.0`，把 `/v1/chat/completions|completions|embeddings|responses` 与 `/v1/models` 转发给当前在跑的模型。

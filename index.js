@@ -33,6 +33,15 @@ export { runtimeAssetName, runtimeAssetPattern }
  * without a running proxy: credits per million tokens, rounded to 6 decimals
  * because that is the smallest unit the balance headers print.
  */
+/**
+ * A key with a period quota stops once its spend reaches it, even when the
+ * balance still has room. Pure so the rule is testable without a server.
+ */
+export const saleQuotaReached = (entry) => {
+  if (!entry || entry.quota == null) return false
+  return Number(entry.spent ?? 0) >= Number(entry.quota)
+}
+
 export const saleCost = (promptTokens, completionTokens, inputPerM, outputPerM) =>
   Number(((Number(promptTokens) * Number(inputPerM) + Number(completionTokens) * Number(outputPerM)) / 1e6).toFixed(6))
 
@@ -1754,6 +1763,9 @@ export function apply(ctx, config = {}) {
     completionTokens: entry.completionTokens ?? 0,
     // null means the key is not metered: it may call without a balance.
     credits: entry.credits ?? null,
+    // Monthly cap measured on spend, independent of the balance.
+    quota: entry.quota ?? null,
+    spent: Number(entry.spent ?? 0),
     rpm: entry.rpm ?? 0,
     inputPerM: entry.inputPerM ?? null,
     outputPerM: entry.outputPerM ?? null,
@@ -1813,6 +1825,7 @@ export function apply(ctx, config = {}) {
       entry.promptTokens = (entry.promptTokens ?? 0) + promptTokens
       entry.completionTokens = (entry.completionTokens ?? 0) + completionTokens
       entry.lastCost = cost
+      entry.spent = Number((Number(entry.spent ?? 0) + cost).toFixed(6))
       entry.lastUsedAt = new Date().toISOString()
       if (entry.credits != null) entry.credits = Number((Number(entry.credits) - cost).toFixed(6))
       writeLedger({
@@ -1864,6 +1877,10 @@ export function apply(ctx, config = {}) {
       if (hits.length >= rpm) return { error: { status: 429, code: 'rate_limited', message: '超过每分钟 ' + rpm + ' 次限制' } }
       hits.push(now)
       saleHits.set(digest, hits)
+    }
+
+    if (!soft && saleQuotaReached(entry)) {
+      return { error: { status: 403, code: 'quota_exhausted', message: '本周期额度已用完（' + Number(entry.spent ?? 0).toFixed(6) + ' / ' + Number(entry.quota).toFixed(6) + ' 积分）' } }
     }
 
     if (!soft && entry.credits != null && Number(entry.credits) <= 0) {
@@ -3151,6 +3168,9 @@ export function apply(ctx, config = {}) {
           completionTokens: 0,
           // null = unmetered; a number caps what this key may spend.
           credits: Number.isFinite(Number(args.credits)) ? Number(args.credits) : null,
+          // Spend cap per billing period; /saleKeyReset clears it.
+          quota: Number.isFinite(Number(args.quota)) && Number(args.quota) > 0 ? Number(args.quota) : null,
+          spent: 0,
           rpm: Number.isFinite(Number(args.rpm)) && Number(args.rpm) > 0 ? Math.floor(Number(args.rpm)) : 0,
           inputPerM: Number.isFinite(Number(args.inputPerM)) ? Number(args.inputPerM) : null,
           outputPerM: Number.isFinite(Number(args.outputPerM)) ? Number(args.outputPerM) : null,
@@ -3281,6 +3301,16 @@ export function apply(ctx, config = {}) {
         }
         const csv = [columns.join(','), ...rows.map((row) => columns.map((name) => quote(row[name])).join(','))].join('\n')
         return { ok: true, rows: rows.length, csv, filename: `sale-ledger-${new Date().toISOString().slice(0, 10)}.csv` }
+      }
+
+      // Billing-period rollover: the spend counter restarts, the balance does not.
+      case 'saleKeyReset': {
+        const state = load()
+        const entry = saleKeys(state).find((k) => k.id === args.id)
+        if (!entry) return { ok: false, error: '找不到这个密钥' }
+        entry.spent = 0
+        save(state)
+        return { ok: true, sale: saleState() }
       }
 
       // Global price for keys that carry no override.
