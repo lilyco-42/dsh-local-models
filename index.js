@@ -127,6 +127,24 @@ export const saleDailyReached = (entry, day) => {
  * Each step carries the sentence to show when it is not done — the useful half of
  * a checklist is the instruction attached to the unticked box.
  */
+/**
+ * Whether the daily digest is due, and for which local day.
+ *
+ * Returns the day key (YYYY-MM-DD) when `at` (HH:MM, local) has passed and that
+ * day has not been reported yet; empty string otherwise. Comparing day keys
+ * instead of timestamps means a restart or a laptop lid never sends the same
+ * summary twice — and a timer that fired late still reports the right day.
+ */
+export const saleDigestDue = (lastDay = '', at = '', now = Date.now()) => {
+  const hhmm = String(at ?? '').trim()
+  if (!/^\d{1,2}:\d{2}$/.test(hhmm)) return ''
+  const [hour, minute] = hhmm.split(':').map(Number)
+  if (!(hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59)) return ''
+  const stamp = new Date(now)
+  const day = `${stamp.getFullYear()}-${String(stamp.getMonth() + 1).padStart(2, '0')}-${String(stamp.getDate()).padStart(2, '0')}`
+  if (lastDay === day) return ''
+  return stamp.getHours() * 60 + stamp.getMinutes() >= hour * 60 + minute ? day : ''
+}
 export const saleReadiness = (view = {}) => {
   const keys = Array.isArray(view.keys) ? view.keys : []
   const catalog = Array.isArray(view.catalog) ? view.catalog : []
@@ -573,6 +591,8 @@ const DEFAULTS = {
   saleNotifyUrl: '',
   saleNotifyFormat: 'json',
   saleNotifyTimeoutMs: 6000,
+  // HH:MM local; empty means no daily digest. Uses saleNotifyUrl as the channel.
+  saleDigestAt: '',
   // A model that dies on its own (driver reset, OOM, a killed child) is
   // brought back, because a shop that only sells while the seller is awake
   // is not a shop. Disabled for deliberate stops, and capped so a model that
@@ -4212,6 +4232,58 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
     return result
   }
 
+  const saleDigestConf = (state) => ({
+    at: String(state.saleDigestAt ?? cfg.saleDigestAt ?? '').trim(),
+    last: state.saleDigestLast ?? null,
+  })
+
+  /**
+   * One line of shop state to the seller's phone, once a day.
+   *
+   * The panel already prints the brief; this pushes the same `saleBrief` text out,
+   * so a seller who never opens the window still knows yesterday made money. It
+   * reuses the order webhook: one URL to configure, one thing to keep alive.
+   */
+  const sendDigest = async (state, options = {}) => {
+    const conf = saleDigestConf(state)
+    // A manual send counts as today's report: posting it twice in one day is
+    // noise, and the seller already read it.
+    const stamp = new Date()
+    const today = `${stamp.getFullYear()}-${String(stamp.getMonth() + 1).padStart(2, '0')}-${String(stamp.getDate()).padStart(2, '0')}`
+    const due = options.force ? today : saleDigestDue(conf.last?.day ?? '', conf.at)
+    if (!due) return null
+    const hook = saleNotifyConf(state)
+    const brief = saleBrief({ rows: saleLedgerRows(), keys: saleKeys(state), orders: state.saleOrders ?? [] })
+    const result = { at: Date.now(), day: due, ok: false, status: 0, error: '', ms: 0, sent: false }
+    if (!hook.url) {
+      result.error = '没有配置通知地址'
+    } else {
+      const started = Date.now()
+      try {
+        const answer = await fetch(hook.url, {
+          method: 'POST',
+          headers: { 'content-type': hook.format === 'text' ? 'text/plain; charset=utf-8' : 'application/json' },
+          body: hook.format === 'text' ? brief.text : JSON.stringify({ event: 'shop.digest', day: due, text: brief.text }),
+          signal: AbortSignal.timeout(Number(cfg.saleNotifyTimeoutMs ?? 6000)),
+        })
+        result.status = answer.status
+        result.ok = answer.ok
+        result.sent = true
+        if (!answer.ok) result.error = 'HTTP ' + answer.status
+      } catch (error) {
+        result.error = String(error?.message ?? error)
+      }
+      result.ms = Date.now() - started
+    }
+    try {
+      const fresh = load()
+      fresh.saleDigestLast = result
+      save(fresh)
+    } catch {
+      /* a failed note must not break the shop */
+    }
+    return result
+  }
   const saleBuyRoute = async (req, res) => {
     try {
       const state = load()
@@ -4327,6 +4399,7 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
         ...saleNotifyConf(state),
         last: state.saleNotifyLast ?? null,
       },
+      digest: saleDigestConf(state),
       trial: {
         ...trialCfg(state),
         issued: Array.isArray(state.saleTrials) ? state.saleTrials.length : 0,
@@ -5917,6 +5990,26 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
         return { ok: true, notify: { ...saleNotifyConf(load()), last: load().saleNotifyLast ?? null }, sample }
       }
 
+      case 'saleDigestSet': {
+        const state = load()
+        const at = String(args.at ?? '').trim()
+        if (at && !/^\d{1,2}:\d{2}$/.test(at)) return { ok: false, error: '时间要写成 HH:MM，例如 09:30' }
+        if (at) {
+          const [hour, minute] = at.split(':').map(Number)
+          if (!(hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59)) return { ok: false, error: '时间要写成 HH:MM，例如 09:30' }
+          state.saleDigestAt = at.padStart(5, '0')
+        } else {
+          state.saleDigestAt = ''
+        }
+        save(state)
+        const sent = args.test ? await sendDigest(load(), { force: true }) : null
+        return { ok: true, digest: saleDigestConf(load()), sent }
+      }
+
+      case 'saleDigestNow': {
+        const sent = await sendDigest(load(), { force: true })
+        return { ok: true, sent, digest: saleDigestConf(load()) }
+      }
       // ---- start / stop / status ----
       case 'status': {
         pruneRunning()
@@ -6107,6 +6200,16 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
     })()
     return () => closeSaleServer()
   }, 'dsh-local-models: sale proxy')
+  // A seller who never opens the window still wants the day's numbers, so the
+  // digest rides the same webhook as new orders. A 60s tick is coarse on purpose:
+  // the exact second does not matter, and `saleDigestDue` keeps it to one send a day.
+  ctx.effect(() => {
+    const timer = setInterval(() => {
+      void sendDigest(load()).catch(() => {})
+    }, 60000)
+    if (typeof timer.unref === 'function') timer.unref()
+    return () => clearInterval(timer)
+  }, 'dsh-local-models: daily digest')
 
   // Reclaim anything a previous session left running, then own the cleanup of
   // whatever this session starts.
