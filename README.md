@@ -401,6 +401,20 @@ curl -s http://127.0.0.1:8890/v1/statement -H 'Authorization: Bearer sk-…'   #
 
 落地页：`GET /`（售卖端口）就是给客户看的那一页——Base URL、curl、在售模型与单价、免费试用入口、`/account` 自助查余额、服务说明（串行处理、并发上限、断线不计费）和一张错误码表。客户不需要读仓库就知道能做什么、花多少钱、为什么被拒。
 
+### 启动失败时，直接说是哪一层
+
+llama-server 起不来时日志动辄几千行，插件现在会读末尾自己判断，把「exit code 1」翻成一句能动手的话：
+
+| 日志里的痕迹 | 面板上看到的 |
+| --- | --- |
+| `unknown argument: --reasoning` | 这个 llama-server 不认识插件给的参数（多半是版本太旧）… |
+| `address already in use` | 端口被别人占了（常见于上次残留的 llama-server）… |
+| `ggml_vulkan` / `no CUDA devices` | GPU 后端初始化失败：换一个 backend，或先确认驱动… |
+| `failed to allocate` | 显存或内存不够：把上下文调小、KV 换成 q4_0… |
+| `unknown model architecture` | 模型文件读不了：可能下坏了… |
+
+判不出来的失败不会瞎猜，仍然只给原始错误和日志路径。
+
 ### 自检一次：别等客户投诉才知道坏了
 
 「售卖」标签里有一个「自检一次」按钮。它不发空请求、也不看配置，而是**用一把临时密钥真的走一遍客户的路**：

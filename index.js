@@ -1117,6 +1117,33 @@ async function detectVramMiB() {
  * Last lines of a log file, capped by bytes: a model that has been running for
  * days leaves a log far bigger than anything worth pasting into an issue.
  */
+/**
+ * llama-server fails in a handful of recognisable ways, and its own message is
+ * three screens of ggml noise. Turn the tail into one sentence a user can act on.
+ */
+export const explainServerLog = (text) => {
+  const body = String(text ?? '')
+  const code = (pattern) => pattern.test(body)
+  if (code(/unknown argument|invalid argument|unknown value for|error: (unknown|invalid) (argument|value)|unrecognized option/i)) {
+    return {
+      code: 'args',
+      hint: '这个 llama-server 不认识插件给的参数（多半是版本太旧）。用面板里的「下载运行时」装内置版本，或把 serverExe 指到较新的 llama.cpp 构建。',
+    }
+  }
+  if (code(/address already in use|failed to bind|EADDRINUSE/i)) {
+    return { code: 'port_busy', hint: '端口被别人占了（常见于上次残留的 llama-server）。停掉占用进程，或删掉这个模型重新添加以换一个端口。' }
+  }
+  if (code(/no such device|failed to initialize|failed to load (vulkan|cuda|rocm)|no CUDA|no Vulkan|ggml_vulkan|ggml_cuda/i)) {
+    return { code: 'backend', hint: 'GPU 后端初始化失败：换一个 backend（配置里 backend: cpu / vulkan），或先确认显卡驱动装好（vulkaninfo / nvidia-smi）。' }
+  }
+  if (code(/out of memory|failed to allocate|not enough memory|ggml_backend_alloc/i)) {
+    return { code: 'memory', hint: '显存或内存不够：把上下文调小、KV 换成 q4_0，或用 vramOverrideMiB 手动压低预算。' }
+  }
+  if (code(/failed to load model|error loading model|unknown model architecture|unsupported model/i)) {
+    return { code: 'model', hint: '模型文件读不了：可能下坏了（体积对不上）或者是 llama.cpp 还不支持的架构。重下一个，或换个量化版本。' }
+  }
+  return { code: '', hint: '' }
+}
 export async function tailLog(file, lines = 60, maxBytes = 256 * 1024) {
   let handle = null
   try {
@@ -2213,11 +2240,18 @@ export function apply(ctx, config = {}) {
       delete model.runtime
       save(state)
       const exited = proc.exitCode
+      // A bare "exited with code 1" sends users to a 3000-line log. Read the tail
+      // and name the failure instead.
+      const tail = await tailLog(logPath, 40).catch(() => '')
+      const why = explainServerLog(tail)
       return {
         ok: false,
         error: exited === null
           ? `等待 ${Math.round(cfg.startupTimeoutMs / 1000)} 秒仍未就绪，详见日志 ${logPath}`
           : `llama-server 启动后退出（code ${exited}），详见日志 ${logPath}`,
+        hint: why.hint,
+        reason: why.code,
+        logTail: String(tail ?? '').slice(-1200),
       }
     }
 
