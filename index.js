@@ -2976,6 +2976,13 @@ const saleInflight = new Map()
       res.end(saleAccountPage(load()))
       return
     }
+    // A buyer who just got a key should be able to see the thing answer,
+    // without writing any code first.
+    if (req.method === 'GET' && (url.pathname === '/try' || url.pathname === '/try/')) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' })
+      res.end(saleTryPage(load()))
+      return
+    }
     // Liveness for reverse proxies and customers: no key, no secrets — just
     // whether the proxy is up and whether anything is actually servable.
     if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/v1/health')) {
@@ -3210,7 +3217,7 @@ const saleInflight = new Map()
           + `<pre>curl -X POST ${esc(base)}/v1/trial -H 'content-type: application/json' -d '{"email":"you@example.com"}'</pre>`
         : '',
       '<h2>余额与自助服务</h2>',
-      `<p>带同一把密钥调用 <code>GET /v1/me</code> 可查余额、额度、累计用量和这把密钥的价格；<code>GET /v1/statement</code> 返回 Markdown 对账单。不想写代码就打开 <a href="/account">/account</a>，粘一下密钥即可。</p>`,
+      `<p>带同一把密钥调用 <code>GET /v1/me</code> 可查余额、额度、累计用量和这把密钥的价格；<code>GET /v1/statement</code> 返回 Markdown 对账单。不想写代码就打开 <a href="/try">/try</a> 发一句话试试，或 <a href="/account">/account</a> 看余额。</p>`,
       '<h2>服务说明</h2>',
       '<ul>',
       '  <li>模型跑在本机显卡上，同一时刻只处理一个请求：多出来的请求在模型侧排队，不会丢。</li>',
@@ -3235,6 +3242,79 @@ const saleInflight = new Map()
     ].join('\n')
   }
 
+
+  /**
+   * One page where a buyer pastes the key and gets a real answer, with the
+   * price of that answer. Everything happens same-origin against the real
+   * /v1/chat/completions route, so this page cannot drift from the API: if
+   * the call works here it works in their SDK, and the credits shown are the
+   * credits actually charged.
+   */
+  const saleTryPage = (state = {}) => {
+    const esc = (value) => String(value ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch])
+    const options = (state.models ?? [])
+      .map((m) => `<option value="local/${esc(m.id)}">local/${esc(m.id)} · ${esc(m.name)}${running.has(m.id) ? "" : "（已停止）"}</option>`)
+      .join('')
+    return [
+      "<!doctype html><meta charset=\"utf-8\"><title>试一次 · Lain42</title>",
+      "<style>body{font:15px/1.6 system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;color:#111}",
+      "label{display:block;margin-top:14px;font-weight:600}input,select,textarea{width:100%;padding:8px;font:inherit;border:1px solid #d4d4d8;border-radius:6px;box-sizing:border-box}",
+      "textarea{min-height:80px}button{margin-top:14px;padding:9px 18px;font:inherit;border:0;border-radius:6px;background:#18181b;color:#fff;cursor:pointer}",
+      "button:disabled{opacity:.5;cursor:default}pre{background:#f4f4f5;border-radius:6px;padding:12px;white-space:pre-wrap;min-height:40px}",
+      ".meta{margin-top:10px;color:#52525b;font-size:14px}.err{color:#b91c1c}</style>",
+      "<h1>试一次</h1>",
+      "<p>把你的密钥粘进来，说一句话，看回答和这次花了多少积分。密钥只留在这个页面里，不写 localStorage，也不发到别处。</p>",
+      "<label>密钥</label><input id=\"key\" type=\"password\" placeholder=\"sk-lkr_…\" autocomplete=\"off\">",
+      "<label>模型</label><select id=\"model\">" + (options || "<option>还没有可售模型</option>") + "</select>",
+      "<label>说点什么</label><textarea id=\"prompt\">用一句话介绍你自己，并说明你是什么模型。</textarea>",
+      "<button id=\"go\">发送</button>",
+      "<pre id=\"out\">回答会出现在这里。</pre>",
+      "<div class=\"meta\" id=\"meta\"></div>",
+      "<script>",
+      "var go = document.getElementById(\"go\")",
+      "var out = document.getElementById(\"out\")",
+      "var meta = document.getElementById(\"meta\")",
+      "function show(text, isError) { out.textContent = text; out.className = isError ? \"err\" : \"\" }",
+      "go.addEventListener(\"click\", async function () {",
+      "  var key = document.getElementById(\"key\").value.trim()",
+      "  if (!key) return show(\"先粘一把密钥。\", true)",
+      "  var model = document.getElementById(\"model\").value",
+      "  var prompt = document.getElementById(\"prompt\").value",
+      "  go.disabled = true",
+      "  meta.textContent = \"发送中…\"",
+      "  try {",
+      "    var res = await fetch(\"/v1/chat/completions\", {",
+      "      method: \"POST\",",
+      "      headers: { \"authorization\": \"Bearer \" + key, \"content-type\": \"application/json\" },",
+      "      body: JSON.stringify({ model: model, messages: [{ role: \"user\", content: prompt }], max_tokens: 256, stream: false })",
+      "    })",
+      "    var text = await res.text()",
+      "    var data = null",
+      "    try { data = JSON.parse(text) } catch (error) { data = null }",
+      "    if (!res.ok) {",
+      "      show(text, true)",
+      "      var code = data && data.error ? data.error.code + \"（HTTP \" + res.status + \"）\" : \"HTTP \" + res.status",
+      "      return (meta.textContent = \"失败：\" + code)",
+      "    }",
+      "    var choice = data && data.choices && data.choices[0] ? data.choices[0].message : null",
+      "    show((choice && (choice.content || choice.reasoning_content)) || \"（模型没有返回正文）\")",
+      "    var used = res.headers.get(\"x-lain42-credits\")",
+      "    var left = res.headers.get(\"x-lain42-balance\")",
+      "    var parts = []",
+      "    if (used !== null) parts.push(\"这次 \" + used + \" 积分\")",
+      "    if (left !== null) parts.push(\"剩余 \" + left + \" 积分\")",
+      "    meta.textContent = parts.length ? parts.join(\" · \") : \"这把密钥不计量，不扣费。\"",
+      "    var me = await fetch(\"/v1/me\", { headers: { authorization: \"Bearer \" + key } })",
+      "    if (me.ok) {",
+      "      var info = await me.json()",
+      "      meta.textContent += \" · 累计 \" + info.requests + \" 次调用\"",
+      "    }",
+      "  } catch (error) { show(String(error), true); meta.textContent = \"请求没发出去\" }",
+      "  finally { go.disabled = false }",
+      "})",
+      "</script>",
+    ].join('\n')
+  }
   /**
    * A page where a customer pastes their key and sees the balance without
    * writing any code. The key stays in the browser: it is only used for a
