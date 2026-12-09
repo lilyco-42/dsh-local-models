@@ -1764,6 +1764,8 @@ window.__ModuleLoader__.load({
       // Cap on requests this key may hold open at once (0 = no cap).
       const [concurrent, setConcurrent] = React.useState('')
       const [allow, setAllow] = React.useState('')
+      const [restoreOpen, setRestoreOpen] = React.useState(false)
+      const [restoreText, setRestoreText] = React.useState('')
       const [invite, setInvite] = React.useState(null)
       // A statement is a file the seller hands over, not a screen they read.
       const [statement, setStatement] = React.useState(null)
@@ -1939,6 +1941,19 @@ window.__ModuleLoader__.load({
       }
 
       // The whole shop in one file: keys (hashes), balances, top-ups, ledger.
+      // Restoring is a textarea, not a file picker: the panel has no file
+      // access, and a pasted backup is easier to inspect before it lands.
+      const restoreBackup = () => {
+        setBusy(true)
+        void call({ op: 'saleRestore', json: restoreText }).then((r) => {
+          setBusy(false)
+          if (!r.ok) return setNotice(r.error ?? '导入失败')
+          setSale(r.sale)
+          setRestoreText('')
+          setRestoreOpen(false)
+          setNotice(`已恢复 ${r.added} 把密钥（共 ${r.keys} 把）· ${r.topups} 笔收款${r.pricing ? ' · 价格已恢复' : ''}${r.trial ? ' · 试用设置已恢复' : ''}`)
+        })
+      }
       const backupAll = () => {
         void call({ op: 'saleBackup' }).then((r) => {
           if (!r.ok) return setNotice(r.error ?? '备份失败')
@@ -2086,7 +2101,21 @@ window.__ModuleLoader__.load({
         h('div', { style: { marginBottom: '10px' } },
           h('button', { style: css.btn(false), disabled: !ledger.length, onClick: exportCsv }, '导出流水 CSV'),
           h('button', { style: { ...css.btn(false), marginLeft: '8px' }, onClick: backupAll }, '备份全部数据'),
+          h('button', { style: { ...css.btn(false), marginLeft: '8px' }, onClick: () => setRestoreOpen((open) => !open) }, restoreOpen ? '取消导入' : '导入备份'),
         ),
+        restoreOpen
+          ? h('div', { style: { marginBottom: '12px' } },
+              h('div', { style: { ...css.mono, marginBottom: '6px' } }, '把备份 JSON 贴进来（只恢复密钥、充值记录、价格与试用设置，模型不动）：'),
+              h('textarea', {
+                value: restoreText,
+                onChange: (event) => setRestoreText(event.target.value),
+                rows: 8,
+                placeholder: '{ "object": "dsh-local-models-backup", ... }',
+                style: { ...css.tierInput, width: '100%', fontFamily: 'monospace', fontSize: '12px' },
+              }),
+              h('button', { style: css.btn(true), disabled: busy || !restoreText.trim(), onClick: restoreBackup }, '导入'),
+            )
+          : null,
         sale?.catalog?.length
           ? h('div', { style: { ...css.mono, marginBottom: '10px' } },
               '可售模型（/v1/models 返回同一份）：',

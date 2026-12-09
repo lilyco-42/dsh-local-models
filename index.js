@@ -456,6 +456,46 @@ function readJson(path, fallback) {
  * rows), and it used to write its whole snapshot back at the end: a key or a
  * top-up created in that window vanished, which looks exactly like data loss.
  */
+/**
+ * Put a backup's keys back without trampling what is already live.
+ *
+ * A key that still exists wins: its balance and spend counters have moved
+ * since the export, and the file is newer than the backup by definition.
+ */
+export function mergeRestoredKeys(current, backup) {
+  const keys = Array.isArray(current) ? current : []
+  const have = new Set(keys.map((one) => one.hash))
+  const added = []
+  for (const entry of Array.isArray(backup) ? backup : []) {
+    if (!entry || typeof entry !== 'object') continue
+    if (typeof entry.hash !== 'string' || !/^[0-9a-f]{64}$/.test(entry.hash)) continue
+    if (have.has(entry.hash)) continue
+    have.add(entry.hash)
+    added.push({
+      id: typeof entry.id === 'string' && entry.id ? entry.id : 'k_' + randomUUID(),
+      label: entry.label ?? '',
+      prefix: entry.prefix ?? '',
+      hash: entry.hash,
+      disabled: Boolean(entry.disabled),
+      requests: Number(entry.requests ?? 0),
+      promptTokens: Number(entry.promptTokens ?? 0),
+      completionTokens: Number(entry.completionTokens ?? 0),
+      credits: entry.credits == null ? null : Number(entry.credits),
+      rpm: Number(entry.rpm ?? 0),
+      models: Array.isArray(entry.models) ? entry.models.filter((one) => typeof one === 'string') : [],
+      quota: entry.quota == null ? null : Number(entry.quota),
+      spent: Number(entry.spent ?? 0),
+      dailyQuota: entry.dailyQuota == null ? null : Number(entry.dailyQuota),
+      dailySpent: Number(entry.dailySpent ?? 0),
+      dailyDay: entry.dailyDay ?? '',
+      inputPerM: entry.inputPerM == null ? null : Number(entry.inputPerM),
+      outputPerM: entry.outputPerM == null ? null : Number(entry.outputPerM),
+      createdAt: entry.createdAt ?? new Date().toISOString(),
+      lastUsedAt: entry.lastUsedAt ?? '',
+    })
+  }
+  return { keys: [...keys, ...added], added: added.length }
+}
 export function mergeModelRepairs(fresh, computed) {
   const models = Array.isArray(fresh?.models) ? fresh.models : []
   for (const model of computed?.models ?? []) {
@@ -4311,6 +4351,67 @@ const saleInflight = new Map()
         }
       }
 
+      // The other half of the backup: a seller who lost the store — a reinstall,
+      // a wiped ~/.dsh, or the startup bug above — needs the keys back, not a
+      // file they can only look at. Models and the ledger are untouched.
+      case 'saleRestore': {
+        let parsed
+        try {
+          parsed = JSON.parse(String(args.json ?? ''))
+        } catch {
+          return { ok: false, error: '不是合法的 JSON' }
+        }
+        if (!parsed || typeof parsed !== 'object') return { ok: false, error: '备份内容必须是一个对象' }
+        if (!Array.isArray(parsed.keys)) return { ok: false, error: '备份里没有 keys 数组' }
+        if (parsed.keys.length > 5000) return { ok: false, error: '密钥太多（超过 5000 把），这不像是本插件导出的备份' }
+        const state = load()
+        const merged = mergeRestoredKeys(saleKeys(state), parsed.keys)
+        state.saleKeys = merged.keys
+        // Top-ups are append-only history: same row twice means the same payment.
+        const rows = Array.isArray(state.saleTopups) ? state.saleTopups : []
+        const seen = new Set(rows.map((row) => `${row.at}|${row.keyId}|${row.credits}|${row.balance}`))
+        let topups = 0
+        for (const row of Array.isArray(parsed.topups) ? parsed.topups : []) {
+          if (!row || typeof row !== 'object') continue
+          const id = `${row.at}|${row.keyId}|${row.credits}|${row.balance}`
+          if (seen.has(id)) continue
+          seen.add(id)
+          rows.push(row)
+          topups += 1
+        }
+        state.saleTopups = rows.slice(-500)
+        let pricing = false
+        const input = Number(parsed.pricing?.input)
+        const output = Number(parsed.pricing?.output)
+        if (Number.isFinite(input) && Number.isFinite(output) && input >= 0 && output >= 0) {
+          state.salePricing = { input, output }
+          pricing = true
+        }
+        let trial = false
+        if (parsed.trial && typeof parsed.trial === 'object') {
+          // The issued-trial list stays: restoring a config must not hand out
+          // another free key to someone who already took one.
+          state.saleTrial = {
+            ...(state.saleTrial ?? {}),
+            enabled: Boolean(parsed.trial.enabled),
+            credits: Number(parsed.trial.credits ?? 0.5),
+            dailyQuota: Number(parsed.trial.dailyQuota ?? 0.1),
+            rpm: Number(parsed.trial.rpm ?? 5),
+            perIpMs: Number(parsed.trial.perIpMs ?? 86400000),
+          }
+          trial = true
+        }
+        save(state)
+        return {
+          ok: true,
+          added: merged.added,
+          keys: merged.keys.length,
+          topups,
+          pricing,
+          trial,
+          sale: saleState(),
+        }
+      }
       // Billing-period rollover: the spend counter restarts, the balance does not.
       case 'saleKeyReset': {
         const state = load()
