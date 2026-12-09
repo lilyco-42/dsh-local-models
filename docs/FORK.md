@@ -178,3 +178,13 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - macOS：`detectHardware()` 先判 `process.platform === 'darwin'`，用 `totalMem × 0.65` 作为统一内存预算，`source: 'unified-memory'`、`backend: 'metal'`；此前会被当成纯 CPU 机器，推荐参数一律按系统内存算。
 - 新配置项 `llamaBuild`（默认空 = 内置 `b13070`），用来钉版本或升版本，不用改代码。
 - 测试：`.test-runtime.mjs`（工作区，未入仓库）用假 `ctx` 起真实下载，36,641,397 字节 → 解包 → `bin/llama-server` → `--version` 得到 `version: 1.1.1-dev (build 13070, commit b40e0def7)`，`status.serverExeFound` 由 false 变 true；`ui-runtime.mjs`（jsdom）断言「缺运行时提示 → 按钮 → 进度 → 装上后按钮消失」四条全绿。
+
+### 一键试用与接入失败提示：从「装上」到「能用」
+
+- 动机：装好插件、装好运行时之后，新用户还要自己找模型、点添加、等推荐参数、点启动、再确认选择器里有它。四步里任何一步不懂就停在半路，而这条链路其实完全可以自动跑完。
+- `quickstart` op（index.js，`quickstart`）：后台依次做「检查运行时 → 缺失就装 → 下载内置目录里最小的 Qwen3-0.6B（378 MB）→ 登记 → 启动」，每步复用已有的 `installRuntime` / `downloadModel` / `add` / `start`，不另写一套，所以这里能跑通就等于手动按钮能跑通。任务进度通过 `status.quickstart`（stage / received / total / error / modelId / port）暴露，HTTP 请求立即返回——400 MB 的下载不能挂在一个请求上。
+- 下载与登记的顺序坑：`downloadEntry` 完成后自己会调 `add`，最初它在调 `add` **之前**就把 `job.state` 设成 `done`，于是 quickstart 看见 done 后又 `add` 一次，两条记录抢着写同一份 `models.json`，结果一个模型出现两行 provider。修法两层：`done` 移到 `add` 之后（`job.modelId` 一并记下），quickstart 在下载结束后先按路径重新查一次再决定是否登记。
+- 接入失败不再静默：写 provider 依赖 `configEditor` 服务和一行 id 为 `llm-pi-ai` 的配置，宿主改名或换实现时注册会变成空操作，模型能跑但选择器里永远没有。现在 `status.provider`（每次轮询都重新检查，profile 级）与 `status.providerIssues`（按模型 id 记录最近一次注册失败原因，经 `noteProvider()` 在 5 个注册点统一收集）两个层面都会在面板上以红字出现，并提示仍可用卡片上的 `/v1` 地址。
+- 面板：模型列表为空时，「添加本地模型」下面多一个「一键试用（自动装运行时 + 下载 Qwen3-0.6B + 启动）」，运行中显示阶段与字节；失败显示宿主原话。
+- 实测（AMD 780M / Vulkan / 临时 DSH_HOME）：`status.provider.ok = true` → quickstart 下载 396,705,472 字节 → `stage=done「完成：模型已启动并接入模型选择器」` → `running[0].port=8500` → `/health {"status":"ok"}` → provider 只有一条 `local-m-b906275f-…`。把假 ctx 的配置编辑器换成没有 `llm-pi-ai` 行的版本后：`provider = {ok:false, error:"宿主里没有 llm-pi-ai 配置行…"}`、`providerIssues = {"m_b906275f-…":"找不到 llm-pi-ai 配置行，无法自动注册"}`。
+- 教训：后台任务的「完成」必须定义成调用方能依赖的状态（文件在盘上**且**已登记），否则任何 watcher 都会和它抢同一个写入。
