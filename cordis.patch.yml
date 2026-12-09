@@ -47,6 +47,10 @@
         saleTopupNote: ''
         # 客户请求一个停着的模型时自动加载（显卡被别的模型占着则返回 503 gpu_busy）。
         saleAutoStart: false
+        # 模型进程自己死了（驱动重置、OOM、被外部杀掉）时自动拉起。
+        # 有意停止、以及启动后从未就绪的，都不重试；同一窗口内最多 autoRestartMax 次。
+        autoRestart: true
+        autoRestartMax: 3
         # 全店同时在途上限：0 = 不限。本机只有一张显卡时建议 1-2。
         saleMaxInflight: 0
         # 跨域来源：浏览器直连时填 https://app.example.com 或 *.example.com，逗号分隔。空 = 不允许浏览器调用。
