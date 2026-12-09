@@ -330,6 +330,10 @@ window.__ModuleLoader__.load({
         'sale.close': '关闭',
         'sale.ordersTitle': '订单（新→旧）',
         'sale.orderRow': '{id} · {email} · {credits} 积分 / {yuan} 元 · {status}',
+ 'sale.order.pending': '待付款',
+ 'sale.order.paid': '已付款',
+ 'sale.order.cancelled': '已取消',
+ 'sale.order.expired': '已过期',
         'sale.confirmPayment': '确认收款',
         'sale.actionCancel': '取消',
         'sale.labelPlaceholder': '客户名，例如 老王',
@@ -640,6 +644,10 @@ window.__ModuleLoader__.load({
         'sale.close': 'Close',
         'sale.ordersTitle': 'Orders (newest first)',
         'sale.orderRow': '{id} · {email} · {credits} credits / {yuan} yuan · {status}',
+ 'sale.order.pending': 'unpaid',
+ 'sale.order.paid': 'paid',
+ 'sale.order.cancelled': 'cancelled',
+ 'sale.order.expired': 'expired',
         'sale.confirmPayment': 'Mark paid',
         'sale.actionCancel': 'Cancel',
         'sale.labelPlaceholder': 'Customer name, e.g. Wang',
@@ -3241,9 +3249,12 @@ const [queueText, setQueueText] = React.useState('')
               orders.slice(0, 6).map((one) =>
                 h('div', { key: one.id, style: { display: 'flex', gap: '8px', alignItems: 'center', ...css.mono, marginBottom: '4px', flexWrap: 'wrap' } },
                   h('span', null, t('sale.orderRow', '{id} · {email} · {credits} 积分 / {yuan} 元 · {status}', {
-                    id: one.id, email: one.emailHint, credits: one.credits, yuan: one.yuan, status: one.status,
+                    id: one.id, email: one.emailHint, credits: one.credits, yuan: one.yuan,
+                    // An expired order can still be paid later, so it keeps the
+                    // confirm button: the seller is the one who sees the transfer.
+                    status: t('sale.order.' + one.status, one.status),
                   })),
-                  one.status === 'pending' ? h('button', { style: css.btn(true), disabled: busy, onClick: () => confirmOrder(one.id) }, t('sale.confirmPayment', '确认收款')) : null,
+                  one.status === 'pending' || one.status === 'expired' ? h('button', { style: css.btn(true), disabled: busy, onClick: () => confirmOrder(one.id) }, t('sale.confirmPayment', '确认收款')) : null,
                   one.status === 'pending' ? h('button', { style: css.btn(false), disabled: busy, onClick: () => cancelOrder(one.id) }, t('sale.actionCancel', '取消')) : null,
                 ),
               ),

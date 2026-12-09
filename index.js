@@ -378,6 +378,27 @@ export const saleOrderNudgeText = (one) => {
   const money = one?.credits == null ? '' : `（${one.credits} 积分 / ${one.yuan ?? '?'} 元）`
   return `你好，订单 ${one?.id ?? ''}${money}还没收到付款，已经创建 ${one?.hours ?? 0} 小时了。付好后回复我，密钥马上给你。`
 }
+/**
+ * Pending orders that nobody paid for. Returned as ids, not a mutated array, so the
+ * decision stays testable and the caller decides when to write the file.
+ *
+ * A closed order is not a deleted one: the seller may still receive a transfer two
+ * days late, so 'expired' stays confirmable — it only stops counting against the
+ * customer's three-order limit and stops nagging the seller.
+ */
+export function saleOrderExpire(orders = [], { now = Date.now(), hours = 48 } = {}) {
+  const limit = Number(hours) * 3600000
+  if (!(limit > 0)) return []
+  const out = []
+  for (const order of Array.isArray(orders) ? orders : []) {
+    if (!order || order.status !== 'pending') continue
+    const at = Date.parse(order.at ?? '') || Number(order.at) || 0
+    if (!at) continue
+    if (Number(now) - at < limit) continue
+    out.push(order.id)
+  }
+  return out
+}
 /** The rotated ledger files older than the retention window, oldest last. */
 export const ledgerSegmentsToDelete = (names, keep = 12) =>
   names
@@ -475,6 +496,10 @@ const DEFAULTS = {
     { credits: 50, yuan: 5 },
     { credits: 200, yuan: 20 },
   ],
+  // An unpaid order closes itself after this many hours: it stops counting
+  // against the customer's three-order limit and stops nagging the seller.
+  // The record stays and can still be confirmed if the money arrives late.
+  orderExpireHours: 48,
   saleAutoStart: false,
   // A model that dies on its own (driver reset, OOM, a killed child) is
   // brought back, because a shop that only sells while the seller is awake
@@ -3885,7 +3910,16 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
       '<button type="submit">查询</button></form>',
       '<pre id="qout" hidden></pre>',      '<script>',
       'var post = function (body) { return fetch("/v1/buy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(function (r) { return r.json() }) };',
-      'var show = function (node, data) { node.hidden = false; node.textContent = JSON.stringify(data, null, 2) };',
+      'var show = function (node, data) {',
+      '  node.hidden = false;',
+      '  if (!data || data.error) { node.textContent = (data && data.error && data.error.message) || "请求失败"; return }',
+      '  var lines = [];',
+      '  if (data.key) lines.push("密钥（只显示一次，请立刻保存）：" + data.key);',
+      '  if (data.order) lines.push("订单 " + data.order.id + " · " + data.order.status + " · " + data.order.credits + " 积分 / " + data.order.yuan + " 元");',
+      '  if (data.pay) lines.push("付款方式：" + data.pay);',
+      '  if (data.note) lines.push(data.note);',
+      '  node.textContent = lines.join("\\n\\n") || JSON.stringify(data, null, 2);',
+      '};',
       'document.getElementById("buy").addEventListener("submit", function (event) {',
       '  event.preventDefault();',
       '  var plan = document.querySelector("input[name=plan]:checked");',
@@ -3897,6 +3931,22 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
       '});',
       '<' + '/script>',
     ].join('')
+  }
+  const expireHours = (state) => {
+    const hours = Number(state?.orderExpireHours ?? cfg.orderExpireHours ?? 48)
+    return Number.isFinite(hours) && hours > 0 ? hours : 48
+  }
+  /** Mark stale pending orders as expired. Returns how many changed. */
+  const expireOrders = (state, now = Date.now()) => {
+    const ids = saleOrderExpire(state.saleOrders, { now, hours: expireHours(state) })
+    if (!ids.length) return 0
+    const set = new Set(ids)
+    for (const order of state.saleOrders) {
+      if (!set.has(order.id)) continue
+      order.status = 'expired'
+      order.expiredAt = now
+    }
+    return ids.length
   }
   const saleBuyRoute = async (req, res) => {
     try {
@@ -3911,6 +3961,10 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
       }
       if (!Array.isArray(state.saleOrders)) state.saleOrders = []
       const orders = state.saleOrders
+      // Close orders nobody paid for before counting them. A customer who
+      // filled three carts last week and never paid could otherwise never
+      // buy: the limit is about live orders, not about history.
+      if (expireOrders(state)) save(state)
       const email = String(body?.email ?? '').trim().toLowerCase()
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         return saleError(res, { status: 400, code: 'bad_email', message: '请填写邮箱，例如 you@example.com' })
@@ -3927,13 +3981,17 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
         if (key) save(state)
         return saleSend(res, 200, {
           ok: true,
-          order: { id: order.id, status: order.status, credits: order.credits, yuan: order.yuan, at: order.at, paidAt: order.paidAt ?? null },
+          order: { id: order.id, status: order.status, credits: order.credits, yuan: order.yuan, at: order.at, paidAt: order.paidAt ?? null, expiredAt: order.expiredAt ?? null },
           key: key ?? null,
           note: key
             ? '密钥只显示这一次，请立刻保存。'
             : order.status === 'paid'
               ? '这把订单的密钥已经显示过了；忘了就联系卖家。'
-              : '还没确认收款，付款后联系卖家确认。',
+              : order.status === 'expired'
+                ? '这个订单超过 ' + expireHours(state) + ' 小时没收到付款，已自动关闭。钱如果已经付了，联系卖家仍能补发；否则重新下单即可。'
+                : order.status === 'cancelled'
+                  ? '这个订单已经取消了。'
+                  : '还没确认收款，付款后联系卖家确认。',
         })
       }
       const plan = salePlanOf(buy.plans, body?.credits)
@@ -5400,6 +5458,9 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
       }
       case 'saleOrders': {
         const state = load()
+        // Show the truth: an order past its deadline is expired even if no
+        // customer has touched the buy page since.
+        if (expireOrders(state)) save(state)
         const orders = Array.isArray(state.saleOrders) ? state.saleOrders : []
         // Newest first: the seller is looking for the one that just came in.
         const list = orders.slice(-60).reverse().map((one) => ({
@@ -5410,6 +5471,7 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
           status: one.status,
           at: one.at,
           paidAt: one.paidAt ?? null,
+          expiredAt: one.expiredAt ?? null,
           keyId: one.keyId ?? null,
           keyWaiting: Boolean(one.keyPlain),
         }))
