@@ -509,3 +509,13 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 心跳不进 `captured`，所以 usage 解析与「按字符估算」两条计价路径都不受影响（实测 7/5 token 与关闭心跳时一致）。
 - 默认 15000ms，`saleHeartbeatMs: 0` 关闭；配置在 `DEFAULTS` 与 `cordis.patch.yml` 两处都写明。
 - 实测（工作区 `beat-e2e.mjs` + `fake-late-stream.mjs` / `fake-late-server.sh`，上游 1200ms 后才有第一个 chunk）：心跳 250ms → `BEATS 4 first_at 257 last_at 1011`、`FIRST_DATA_AT 1219`、`BILLED 7 5 1`；心跳 0 → `BEATS 0 FIRST_DATA_AT 1218`、`BILLED 7 5 1`。
+
+### 最近 60 秒：只看被计费的调用
+
+- 需求来源：「现在有没有人在用」不能靠翻台账回答——台账是事后账本，一秒一次的行情要看另一个东西。
+- 实现：`saleLive` Map（秒 → `{calls, credits}`）在 `saleCharge` 里累加，写入超过 600 个桶时按 300 秒窗口裁剪，所以它不随 uptime 增长。
+- 只统计**成功计费**的调用：报错、限流、余额不足都不是流量，混进来会让卖家误以为有人在用。
+- 纯函数 `saleLiveSeries(buckets, now, seconds)` 负责补零与排序（过去 → 现在），`seconds` 夹在 1..600；传 0 表示「用默认的 60 秒」，不是「一个桶」。
+- 面板一秒轮询一次 `saleLive`，用现成的 `sparkline()` 画次数；峰值与在途各取一个数，避免一张图两种量纲。
+- 实测（工作区 `live-e2e.mjs` + `fake-llama-server.sh`）：安静时 `QUIET peak 0 sum 0 len 60 inflight 0`；两次调用后 `HOT peak 2 sum 2 last_calls 2 credits 0.000098`、`OLDEST_FIRST true`。
+- 单测 `test/sale-live.test.mjs` 4 条（补零、空 map 不崩、秒数夹取、窗外桶被忽略）。

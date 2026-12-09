@@ -65,6 +65,23 @@ export const saleDayKey = (at = new Date()) => {
   return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
 }
 
+/**
+ * A per-second view of the last `seconds` seconds, zero-filled and oldest first.
+ * `buckets` maps a whole second (epoch seconds) to what happened inside it, so
+ * a seller can tell a burst from a steady trickle without reading the ledger.
+ */
+export const saleLiveSeries = (buckets, now = Date.now(), seconds = 60) => {
+  const span = Math.max(1, Math.min(600, Math.floor(Number(seconds) || 60)))
+  const latest = Math.floor(Number(now) / 1000)
+  const out = []
+  for (let i = span - 1; i >= 0; i -= 1) {
+    const sec = latest - i
+    const hit = buckets && typeof buckets.get === 'function' ? buckets.get(sec) : null
+    out.push({ sec, calls: Number(hit?.calls ?? 0), credits: Number(hit?.credits ?? 0) })
+  }
+  return out
+}
+
 /** Emails are only ever kept as a digest: a trial list is not a mailing list. */
 export const trialEmailKey = (email) => createHash('sha256').update(String(email).trim().toLowerCase()).digest('hex')
 
@@ -2497,6 +2514,19 @@ export function apply(ctx, config = {}) {
 // request at a time, so without a per-key cap one client's batch job starves
 // every other customer while their prompts sit in the queue.
 const saleInflight = new Map()
+// Second buckets for the panel's live view; pruned on write so it cannot grow
+// with uptime. Only billed calls land here — an error is not traffic.
+const saleLive = new Map()
+const saleLiveAdd = (credits) => {
+  const sec = Math.floor(Date.now() / 1000)
+  const hit = saleLive.get(sec) ?? { calls: 0, credits: 0 }
+  hit.calls += 1
+  hit.credits = Number((hit.credits + Number(credits ?? 0)).toFixed(6))
+  saleLive.set(sec, hit)
+  if (saleLive.size > 600) {
+    for (const key of saleLive.keys()) if (key < sec - 300) saleLive.delete(key)
+  }
+}
 
   /** One JSON line per served call: the invoice trail the counts cannot give. */
   const saleLedgerPath = () => join(storeDir, 'sale-ledger.jsonl')
@@ -2671,6 +2701,7 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
       // Never throttle a charge: a skipped write would silently refund the call
       // and leave the counters one behind the ledger.
       save(state)
+      saleLiveAdd(cost)
       return { credits: cost, balance: entry.credits ?? null }
     } catch {
       /* counters are best-effort; a failed write must not break the call */
@@ -4863,6 +4894,14 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
         const only = typeof args.id === 'string' ? args.id : ''
         const rows = saleLedgerRows().filter((item) => !only || item.keyId === only)
         return { ok: true, entries: rows.slice(-limit).reverse(), total: rows.length }
+      }
+
+      // Live view: the last minute in one-second buckets, for the panel.
+      case 'saleLive': {
+        const inflight = [...saleInflight.values()].reduce((sum, one) => sum + Number(one ?? 0), 0)
+        const series = saleLiveSeries(saleLive, Date.now(), Number(args.seconds) || 60)
+        const peak = series.reduce((top, one) => Math.max(top, one.calls), 0)
+        return { ok: true, series, peak, inflight }
       }
 
       // Seller's daily report: the panel's overview, answered from the ledger.
