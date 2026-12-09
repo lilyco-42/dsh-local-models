@@ -296,6 +296,7 @@ curl http://<你的地址>:8890/v1/chat/completions \
 | 日报 | 面板顶部一行「今日 N 次 · M tokens · X 积分 · 累计 … · Top 客户」，全部从流水现算 |
 | 额度 | 每把密钥可选「额度/周期」：花费到顶再调返回 403 `quota_exhausted`，与余额无关；面板「归零」把本周期花费清零 |
 | 额度 | 每把密钥可选「额度/周期」：花费到顶再调返回 403 `quota_exhausted`，与余额无关；面板「归零」把本周期花费清零 |
+| 公网 | 反代到 `salePort` 并在面板填「对外地址」，接入说明就会印 https 入口；做法见 [docs/PUBLIC-SALE.md](docs/PUBLIC-SALE.md) |
 | 说明 | 建好密钥后自动出现「客户接入说明」，含 BASE_URL / API_KEY / 一行 curl / 价格，点「复制说明」直接发微信 |
 | 导出 | 「导出流水 CSV」按钮，字段与 `sale-ledger.jsonl` 一致；含逗号的客户名按 RFC 4180 加引号 |
 | CORS | 允许任意来源与 `OPTIONS` 预检，浏览器里直接调也行 |

@@ -81,6 +81,8 @@ const DEFAULTS = {
   // Port the resale proxy listens on when selling is switched on. One port for
   // the whole plugin: every customer key picks its own model through `models`.
   salePort: 8890,
+  // Optional public origin used in the customer hand-out, e.g. https://api.example.com/v1.
+  salePublicUrl: '',
   threads: 8,
   startupTimeoutMs: 180000,
   // Attach a matching vision projector automatically. It costs the same VRAM
@@ -2106,6 +2108,9 @@ export function apply(ctx, config = {}) {
       enabled: Boolean(saleServer),
       port: saleServer?.address()?.port ?? cfg.salePort,
       urls: saleAddresses(),
+      // What customers should dial: a reverse-proxied https origin when the
+      // seller set one, the LAN addresses otherwise.
+      publicUrl: state.salePublicUrl || cfg.salePublicUrl || '',
       pricing: salePrice(state),
       keys: saleKeys(state).map(saleView),
     }
@@ -3132,6 +3137,17 @@ export function apply(ctx, config = {}) {
       }
 
       // ---- selling: customer keys and the proxy that enforces them ----
+      // The address printed in the customer hand-out is not always the one the
+      // socket listens on (TLS terminator in front), so keep it explicit.
+      case 'salePublic': {
+        const state = load()
+        const raw = String(args.url ?? '').trim().replace(/\/+$/, '')
+        if (raw && !/^https?:\/\/[^\s]+$/i.test(raw)) return { ok: false, error: '对外地址要以 http:// 或 https:// 开头' }
+        state.salePublicUrl = raw
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
+
       case 'sale':
         return { ok: true, sale: saleState() }
 

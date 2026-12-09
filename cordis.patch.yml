@@ -28,6 +28,9 @@
         llamaBuild: ''
         # 「售卖」标签使用的对外端口：每客户一把密钥，代理监听 0.0.0.0。
         salePort: 8890
+        # 客户接入说明里印的地址；留空则用本机地址列表。
+        # 前面挂了 TLS 反代时填 https://api.example.com/v1（见 docs/PUBLIC-SALE.md）。
+        salePublicUrl: ''
         threads: 8
         startupTimeoutMs: 180000
         # 是否自动挂载同目录的视觉投影器（mmproj）。

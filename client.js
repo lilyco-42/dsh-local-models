@@ -1653,6 +1653,7 @@ window.__ModuleLoader__.load({
       const [rpm, setRpm] = React.useState('')
       const [quota, setQuota] = React.useState('')
       const [invite, setInvite] = React.useState(null)
+      const [publicUrl, setPublicUrl] = React.useState('')
       const [fresh, setFresh] = React.useState(null)
       const [pricing, setPricing] = React.useState({ input: '', output: '' })
       const [ledger, setLedger] = React.useState([])
@@ -1675,6 +1676,11 @@ window.__ModuleLoader__.load({
         const timer = setInterval(refresh, 5000)
         return () => clearInterval(timer)
       }, [refresh])
+
+      // Prefill once: whatever the user has typed afterwards wins.
+      React.useEffect(() => {
+        if (sale?.publicUrl) setPublicUrl((current) => current || sale.publicUrl)
+      }, [sale?.publicUrl])
 
       const toggle = () => {
         setBusy(true)
@@ -1733,6 +1739,15 @@ window.__ModuleLoader__.load({
         })
       }
 
+      const savePublicUrl = () => {
+        setBusy(true)
+        void call({ op: 'salePublic', url: publicUrl }).then((r) => {
+          setBusy(false)
+          if (r.ok) setSale(r.sale)
+          else setNotice(r.error ?? '保存地址失败')
+        })
+      }
+
       const savePricing = () => {
         setBusy(true)
         void call({ op: 'salePricing', input: Number(pricing.input), output: Number(pricing.output) }).then((r) => {
@@ -1780,7 +1795,7 @@ window.__ModuleLoader__.load({
        * so the price and the URL in it cannot drift from what the proxy enforces.
        */
       const inviteFor = (key, label, pricing) => {
-        const base = (sale?.urls ?? [])[0] ?? `http://127.0.0.1:${sale?.port ?? 8890}/v1`
+        const base = sale?.publicUrl || (sale?.urls ?? [])[0] || `http://127.0.0.1:${sale?.port ?? 8890}/v1`
         const price = pricing ?? sale?.pricing ?? { input: 1.5, output: 6 }
         const model = sale?.keys?.find((k) => k.models?.length)?.models?.[0] ?? 'local/…'
         const shown = key ?? 'sk-（创建时显示一次）'
@@ -1860,6 +1875,15 @@ window.__ModuleLoader__.load({
               (sale.urls ?? []).join('  '),
             )
           : null,
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '10px', alignItems: 'center' } },
+          h('input', {
+            value: publicUrl,
+            placeholder: '对外地址，例如 https://api.example.com/v1（空=本机地址）',
+            onChange: (event) => setPublicUrl(event.target.value),
+            style: { ...css.tierInput, flex: '1 1 auto' },
+          }),
+          h('button', { style: css.btn(false), disabled: busy || publicUrl === (sale?.publicUrl ?? '') , onClick: savePublicUrl }, '保存地址'),
+        ),
         h('div', { style: { ...css.mono, marginBottom: '6px' } }, `默认价格：输入 ${sale?.pricing?.input ?? 1.5} · 输出 ${sale?.pricing?.output ?? 6} 积分 / 百万 token（1 元 = 10 积分）`),
         h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px' } },
           h('input', {
