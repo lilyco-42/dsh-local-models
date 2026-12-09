@@ -364,6 +364,15 @@ curl -s http://127.0.0.1:8890/v1/me -H 'Authorization: Bearer sk-…'
 
 它把这个密钥的累计充值、累计消耗、调用次数、tokens、首次/最近调用时间、未用完的周期额度与日额度，加上最近 20 笔收款和最近 10 次调用，拼成一段 Markdown。累计消耗是按流水现算的，和余额扣减同源，客户自己加一遍也对得上。
 
+客户也能自己拉同一份，不用来问你：
+
+```bash
+curl -s http://127.0.0.1:8890/v1/statement -H 'Authorization: Bearer sk-…'   # text/markdown
+# 或者浏览器打开 http://127.0.0.1:8890/account 粘密钥，点「对账单」
+```
+
+`/v1/statement` 与面板用的是同一个生成函数，所以两边数字必然一致；它和 `/v1/me` 一样是软鉴权——余额扣成负数也能看，不然客户看不到账单就无法知道为什么调不通。
+
 ```bash
 curl -si http://127.0.0.1:8890/v1/chat/completions -H 'Authorization: Bearer sk-…' \
   -H 'content-type: application/json' -d '{"model":"local/m_x","messages":[{"role":"user","content":"hi"}]}' \

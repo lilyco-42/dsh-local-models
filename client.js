@@ -1850,6 +1850,7 @@ window.__ModuleLoader__.load({
           'OpenAI 兼容：base_url 填 BASE_URL、api_key 填 API_KEY，SDK 不用改。',
           '响应头 x-sale-credits 是本次花费、x-sale-balance 是剩余积分；GET /v1/me 查余额与用量。',
           '有速率限制时，响应头 x-ratelimit-limit / x-ratelimit-remaining / x-ratelimit-reset 告诉你还能打多少、多久恢复；429 另带 retry-after。',
+          '对账：GET /v1/statement 直接返回这份对账单（Markdown），或者打开 /account 粘贴密钥自助查看。',
         ].join('\n')
       }
 

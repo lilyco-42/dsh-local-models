@@ -316,3 +316,11 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 软鉴权（`/v1/me`、`GET /v1/models`）不消耗配额也不判余额：否则「先 list 再 chat」的 SDK 每轮多打一次，rpm=2 的客户永远调不通自己的模型。这个 bug 是在 e2e 里被 `MODELS undefined` 抓到的。
 - 每个模型条目带 `input_credits_per_m` / `output_credits_per_m`，`/v1/me` 的 `pricing` 是该密钥的价、`pricing_default` 是全局价。客户据此算成本，不会拿店铺默认价去质疑账单。
 - 陷阱：`saleRateHeaders` 必须在 `writeHead` 之前调；Node 的 `writeHead(status, headers)` 会合并此前 `setHeader` 的值，但 `writeHead` 里同名的会覆盖。
+
+### 客户自助对账单：`GET /v1/statement` 与 `/account` 按钮
+
+- 对账单生成抽成 `saleStatementFor(state, entry)`，面板 op `saleStatement` 与客户路由 `GET /v1/statement` 共用。两份文本必须逐字相同（e2e 断言 `panel.statement === text`）——各写一份必然漂移。
+- `/v1/statement` 返回 `text/markdown`，浏览器直接可读，客户可以存成 .md 贴给财务。
+- 它必须是软鉴权：和 `/v1/me` 一样不判余额。余额扣成负数时客户仍然拿得到 402 的原因说明，否则「调不通 + 看不到账单」就成了死锁（实测 `WORKS_WHEN_BROKE 200`，改之前是 402）。
+- `/account` 页面加「对账单」按钮：同域 `fetch('/v1/statement')`，结果塞进 `<pre>`，并对 `& < >` 做转义——Markdown 里出现标签也不至于变成 HTML。
+- 单测没覆盖这一段（需要真实 HTTP），用 `statement-self.mjs` 走真实 sale 端口的 e2e：`SELF_STATEMENT 200 text/markdown` / `SAME_AS_PANEL true` / `NO_KEY 401` / `ACCOUNT_PAGE true` / `WORKS_WHEN_BROKE 200`。

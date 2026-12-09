@@ -2038,6 +2038,46 @@ export function apply(ctx, config = {}) {
   }
 
   /** Credits per million tokens; a per-key override wins over the global price. */
+  /**
+   * The statement is the same text for the seller's panel and for the
+   * customer's own page: one builder, so the numbers cannot disagree.
+   */
+  const saleStatementFor = (state, entry) => {
+    const rows = saleLedgerRows().filter((row) => row.keyId === entry.id)
+    const topups = (Array.isArray(state.saleTopups) ? state.saleTopups : []).filter((row) => row.keyId === entry.id)
+    const money = (value) => Number(value ?? 0).toFixed(6)
+    const calls = rows.length
+    const tokens = rows.reduce((sum, row) => sum + Number(row.promptTokens ?? 0) + Number(row.completionTokens ?? 0), 0)
+    const spent = Number(rows.reduce((sum, row) => sum + Number(row.credits ?? 0), 0).toFixed(6))
+    const topped = Number(topups.reduce((sum, row) => sum + Number(row.credits ?? 0), 0).toFixed(6))
+    const first = rows.length ? String(rows[0].at ?? '') : ''
+    const last = rows.length ? String(rows[rows.length - 1].at ?? '') : ''
+    const stamp = (iso) => String(iso ?? '').slice(0, 19).replace('T', ' ')
+    const statement = [
+      `# 对账单 · ${entry.label || entry.id}`,
+      '',
+      `密钥：${entry.prefix}…（${entry.disabled ? '已停用' : '正常'}）`,
+      `当前余额：${entry.credits == null ? '不计量' : money(entry.credits) + ' 积分'}`,
+      `累计充值：${money(topped)} 积分（${topups.length} 笔）`,
+      `累计消耗：${money(spent)} 积分（${calls} 次调用，${tokens} tokens）`,
+      first ? `首次调用：${stamp(first)}` : '首次调用：—',
+      last ? `最近调用：${stamp(last)}` : '最近调用：—',
+      entry.quota == null ? '周期额度：不限' : `周期额度：${money(entry.spent)} / ${money(entry.quota)} 积分`,
+      entry.dailyQuota == null ? '日额度：不限' : `日额度：${money(entry.dailySpent)} / ${money(entry.dailyQuota)} 积分（${entry.dailyDay ?? ''}）`,
+      '',
+      '## 收款记录',
+      ...(topups.length
+        ? topups.slice(-20).map((row) => `- ${stamp(row.at)} ${Number(row.credits) > 0 ? '+' : ''}${money(row.credits)}${row.note ? ' · ' + row.note : ''} → 余 ${money(row.balance)}`)
+        : ['- 无']),
+      '',
+      '## 最近调用',
+      ...(rows.length
+        ? rows.slice(-10).reverse().map((row) => `- ${stamp(row.at)} ${row.model || ''} ${Number(row.promptTokens ?? 0)}→${Number(row.completionTokens ?? 0)} tokens 扣 ${money(row.credits)}${row.aborted ? ' · 中途挂断' : ''}`)
+        : ['- 无']),
+    ].join('\n')
+    return { statement, calls, tokens, spent, topped }
+  }
+
   /** A key may carry its own price; the global one is only the fallback. */
   const saleKeyPrice = (entry, state) => {
     const base = salePrice(state)
@@ -2381,7 +2421,10 @@ export function apply(ctx, config = {}) {
     // minute, or a client that lists models before each request throttles
     // itself out of business.
     const catalogRoute = req.method === 'GET' && (url.pathname === '/v1/models' || url.pathname === '/models' || url.pathname.startsWith('/v1/models/'))
-    const auth = saleAuthorize(req, meRoute || catalogRoute)
+    // Same as /v1/me: a customer who cannot pay still has to be able to read
+    // the bill that explains why.
+    const statementRoute = req.method === 'GET' && (url.pathname === '/v1/statement' || url.pathname === '/statement')
+    const auth = saleAuthorize(req, meRoute || catalogRoute || statementRoute)
     saleRateHeaders(res, auth.rate)
     if (auth.error) return saleError(res, auth.error)
 
@@ -2411,6 +2454,14 @@ export function apply(ctx, config = {}) {
         pricing: saleKeyPrice(auth.entry, auth.state),
         pricing_default: salePrice(auth.state),
       }))
+      return
+    }
+
+    // Customers can pull their own statement: the same text the seller sees.
+    if (req.method === 'GET' && (url.pathname === '/v1/statement' || url.pathname === '/statement')) {
+      const built = saleStatementFor(auth.state, auth.entry)
+      res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'no-cache' })
+      res.end(built.statement)
       return
     }
 
@@ -2552,10 +2603,10 @@ export function apply(ctx, config = {}) {
     'input{width:100%;padding:8px;font:inherit;border:1px solid #d4d4d8;border-radius:6px}',
     'button{margin-top:10px;padding:8px 16px;font:inherit;border:0;border-radius:6px;background:#18181b;color:#fff;cursor:pointer}',
     'table{border-collapse:collapse;width:100%;margin-top:16px}td,th{border-bottom:1px solid #e4e4e7;padding:6px 8px;text-align:left}',
-    '.muted{color:#71717a}.err{color:#b91c1c}</style>',
+    '.muted{color:#71717a}.err{color:#b91c1c}pre{background:#fafafa;border:1px solid #e4e4e7;border-radius:6px;padding:12px;overflow:auto;white-space:pre-wrap}</style>',
     '<h1>我的额度</h1><p class="muted">粘贴你的 <code>sk-</code> 密钥，只在本页内存里用，不会发往别处。</p>',
     '<input id="key" placeholder="sk-..." autocomplete="off">',
-    '<button id="go">查询</button><div id="out"></div>',
+    '<button id="go">查询</button> <button id="stmt">对账单</button><div id="out"></div>',
     '<script>',
     'const out = document.getElementById("out")',
     'document.getElementById("go").onclick = async () => {',
@@ -2572,6 +2623,18 @@ export function apply(ctx, config = {}) {
     '      ["日额度", fmt(data.daily_quota)], ["今日已用", fmt(data.daily_spent)], ["每分钟上限", data.rpm || "不限"],',
     '      ["累计调用", data.requests], ["tokens 入/出", (data.tokens || [0, 0]).join(" / ")],',
     '    ].map(([k, v]) => `<tr><th>${k}</th><td>${v === null || v === undefined ? "-" : v}</td></tr>`).join("") + "</table>"',
+    '  } catch (error) { out.innerHTML = `<p class=err>${error.message}</p>` }',
+    '}',
+    // Same builder as the seller's panel: whatever the customer reads here is
+    // exactly what the seller would hand over.
+    'document.getElementById("stmt").onclick = async () => {',
+    '  const key = document.getElementById("key").value.trim()',
+    '  if (!key) return',
+    '  out.innerHTML = "<p class=muted>取对账单…</p>"',
+    '  try {',
+    '    const res = await fetch("/v1/statement", { headers: { authorization: "Bearer " + key } })',
+    '    const text = await res.text()',
+    '    out.innerHTML = res.ok ? `<pre>${text.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c])}</pre>` : `<p class=err>${text}</p>`',
     '  } catch (error) { out.innerHTML = `<p class=err>${error.message}</p>` }',
     '}',
     '</script>',
@@ -3776,38 +3839,8 @@ export function apply(ctx, config = {}) {
         const state = load()
         const entry = saleKeys(state).find((k) => k.id === args.id)
         if (!entry) return { ok: false, error: '找不到这个密钥' }
-        const rows = saleLedgerRows().filter((row) => row.keyId === entry.id)
-        const topups = (Array.isArray(state.saleTopups) ? state.saleTopups : []).filter((row) => row.keyId === entry.id)
-        const money = (value) => Number(value ?? 0).toFixed(6)
-        const calls = rows.length
-        const tokens = rows.reduce((sum, row) => sum + Number(row.promptTokens ?? 0) + Number(row.completionTokens ?? 0), 0)
-        const spent = Number(rows.reduce((sum, row) => sum + Number(row.credits ?? 0), 0).toFixed(6))
-        const topped = Number(topups.reduce((sum, row) => sum + Number(row.credits ?? 0), 0).toFixed(6))
-        const first = rows.length ? String(rows[0].at ?? '') : ''
-        const last = rows.length ? String(rows[rows.length - 1].at ?? '') : ''
-        const statement = [
-          `# 对账单 · ${entry.label || entry.id}`,
-          '',
-          `密钥：${entry.prefix}…（${entry.disabled ? '已停用' : '正常'}）`,
-          `当前余额：${entry.credits == null ? '不计量' : money(entry.credits) + ' 积分'}`,
-          `累计充值：${money(topped)} 积分（${topups.length} 笔）`,
-          `累计消耗：${money(spent)} 积分（${calls} 次调用，${tokens} tokens）`,
-          first ? `首次调用：${first.slice(0, 19).replace('T', ' ')}` : '首次调用：—',
-          last ? `最近调用：${last.slice(0, 19).replace('T', ' ')}` : '最近调用：—',
-          entry.quota == null ? '周期额度：不限' : `周期额度：${money(entry.spent)} / ${money(entry.quota)} 积分`,
-          entry.dailyQuota == null ? '日额度：不限' : `日额度：${money(entry.dailySpent)} / ${money(entry.dailyQuota)} 积分（${entry.dailyDay ?? ''}）`,
-          '',
-          '## 收款记录',
-          ...(topups.length
-            ? topups.slice(-20).map((row) => `- ${String(row.at ?? '').slice(0, 19).replace('T', ' ')} ${Number(row.credits) > 0 ? '+' : ''}${money(row.credits)}${row.note ? ' · ' + row.note : ''} → 余 ${money(row.balance)}`)
-            : ['- 无']),
-          '',
-          '## 最近调用',
-          ...(rows.length
-            ? rows.slice(-10).reverse().map((row) => `- ${String(row.at ?? '').slice(0, 19).replace('T', ' ')} ${row.model || ''} ${Number(row.promptTokens ?? 0)}→${Number(row.completionTokens ?? 0)} tokens 扣 ${money(row.credits)}${row.aborted ? ' · 中途挂断' : ''}`)
-            : ['- 无']),
-        ].join('\n')
-        return { ok: true, statement, calls, tokens, spent, topped }
+        const built = saleStatementFor(state, entry)
+        return { ok: true, ...built }
       }
 
       // The invoice trail: newest calls first, optionally one key only.
