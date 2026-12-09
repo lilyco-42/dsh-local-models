@@ -414,6 +414,8 @@ curl -s http://127.0.0.1:8890/v1/statement -H 'Authorization: Bearer sk-…'   #
 
 有效期：新建密钥时填「有效期（天）」，空着就是永久；密钥行显示「剩 N 天 / 已过期」，可一键「续 30 天」或改回「永久」。到期后调用返回 `403 key_expired`（余额、`/v1/me`、`/v1/statement`、`/account` 仍然可看），余额不被清理——续期立刻恢复，适合卖月卡。试用券默认 7 天（`saleTrialDays`），到期与用完余额都会失效。
 
+该联系谁：售卖标签里一行清单，按紧急程度列出「余额用完 / 已到期 / 额度用完 / 3 天内到期 / 余额偏低 / 两周没调用 / 建好还没用过」的客户，每条附一句可以直接粘进微信的话（「复制文案」）和「续 30 天」。每把密钥只报一个主要原因，不用自己对着流水找人。
+
 ```bash
 curl -si http://127.0.0.1:8890/v1/chat/completions -H 'Authorization: Bearer sk-…' \
   -H 'content-type: application/json' -d '{"model":"local/m_x","messages":[{"role":"user","content":"hi"}]}' \
