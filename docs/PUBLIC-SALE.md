@@ -105,6 +105,22 @@ curl -N https://api.example.com/v1/chat/completions \
   -d '{"model":"local/qwen3-1.7b-q4_k_m","stream":true,"messages":[{"role":"user","content":"数到二十"}]}'
 ```
 
+## 可售清单
+
+`GET /v1/models` 返回的**不是你正在跑的模型，而是这个密钥可售的模型**：
+
+```json
+{ "object": "list", "data": [
+  { "id": "local/m_3902…", "object": "model", "owned_by": "local-models", "ready": true, "name": "Qwen3-1.7B-Q4_K_M.gguf" },
+  { "id": "local/m_ab8c…", "object": "model", "owned_by": "local-models", "ready": false, "name": "Qwen3-4B-Q4_K_M.gguf" }
+] }
+```
+
+`ready: false` 表示模型已登记但没启动——客户能看到「有这个东西」，调用会拿到 404 `model_not_found`。
+这样卖家不用为了让人看见清单而常驻两个模型。
+
+密钥白名单（`models` 字段，支持 glob）先过滤，所以不同客户看到的清单可以不一样。
+
 ## 安全边界
 
 - **密钥只在自己机器上比对**：反代只是搬运，插件用 `timingSafeEqual` 比 hash，明文不落盘。

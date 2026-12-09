@@ -2038,13 +2038,31 @@ export function apply(ctx, config = {}) {
       return
     }
 
+    const saleEntry = (m) => ({
+      id: 'local/' + m.id,
+      object: 'model',
+      created: 0,
+      owned_by: 'local-models',
+      // A stopped model is still on offer; the customer just cannot call it yet.
+      ready: running.has(m.id),
+      name: m.name,
+    })
+
     if (req.method === 'GET' && (url.pathname === '/v1/models' || url.pathname === '/models')) {
-      const live = auth.state.models.filter((m) => running.has(m.id) && saleAllowed(auth.entry, m))
+      const offered = auth.state.models.filter((m) => saleAllowed(auth.entry, m))
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
-      res.end(JSON.stringify({
-        object: 'list',
-        data: live.map((m) => ({ id: 'local/' + m.id, object: 'model', created: 0, owned_by: 'local-models' })),
-      }))
+      res.end(JSON.stringify({ object: 'list', data: offered.map(saleEntry) }))
+      return
+    }
+
+    const oneModel = req.method === 'GET' ? /^\/v1\/models\/(.+)$/.exec(url.pathname) : null
+    if (oneModel) {
+      const wanted = decodeURIComponent(oneModel[1])
+      const match = auth.state.models.find((m) => [m.id, m.name, 'local/' + m.id, 'local/' + m.name].includes(wanted))
+      if (!match) return saleError(res, { status: 404, code: 'model_not_found', message: '没有这个模型 ' + wanted })
+      if (!saleAllowed(auth.entry, match)) return saleError(res, { status: 403, code: 'model_not_allowed', message: '这个密钥不能调用 ' + wanted })
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify(saleEntry(match)))
       return
     }
 
@@ -2113,6 +2131,8 @@ export function apply(ctx, config = {}) {
       publicUrl: state.salePublicUrl || cfg.salePublicUrl || '',
       pricing: salePrice(state),
       keys: saleKeys(state).map(saleView),
+      // What /v1/models will answer, so the panel can show the same list.
+      catalog: state.models.map((m) => ({ id: 'local/' + m.id, name: m.name, ready: running.has(m.id) })),
     }
   }
 

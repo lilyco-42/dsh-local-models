@@ -1,0 +1,100 @@
+{
+  "currentId": "m_test",
+  "models": [
+    {
+      "id": "m_test",
+      "name": "qwen3-1.7b",
+      "path": "/home/lilyco/文档/deepseek-harness/default-workspace/lyco开发/models/Qwen3-1.7B-Q4_K_M.gguf",
+      "sizeBytes": 1,
+      "port": 8603,
+      "apiKey": "server-key",
+      "addedAt": "2026-12-09T11:33:16.912Z",
+      "runtime": {
+        "pid": 739433,
+        "port": 8603
+      },
+      "launch": {
+        "contextSize": 32768,
+        "kvType": "q4_0",
+        "gpuLayers": 28,
+        "mmproj": null,
+        "tiers": [
+          4096,
+          8192,
+          16384,
+          32768
+        ],
+        "maxContext": 40960,
+        "nativeContext": 40960,
+        "kvBytesPerToken": 32256,
+        "disableThinking": false,
+        "mmprojAvailable": null
+      }
+    }
+  ],
+  "saleEnabled": true,
+  "saleKeys": [
+    {
+      "id": "k_8a7a7fb6-d1c8-4b95-ad4f-e459e645531d",
+      "label": "限速,客户",
+      "prefix": "sk-7JDZ2J2",
+      "hash": "6e655f3bcd5ca3083bea22c8f6f4c5fad5b3d1aab9704fc87f7075b484ee9a71",
+      "models": [],
+      "createdAt": "2026-12-09T11:33:18.997Z",
+      "disabled": false,
+      "requests": 2,
+      "promptTokens": 10,
+      "completionTokens": 14,
+      "credits": 0.999902,
+      "quota": null,
+      "spent": 0.000098,
+      "rpm": 2,
+      "inputPerM": null,
+      "outputPerM": null,
+      "lastCost": 0.000049,
+      "lastUsedAt": "2026-12-09T11:33:19.018Z"
+    },
+    {
+      "id": "k_395e7b73-562a-4589-bbea-51ba36db0e84",
+      "label": "不限客户",
+      "prefix": "sk-0_9c-Ol",
+      "hash": "8a029ee315160397189d996f570956bf1bb5d5af8100b6827448c290531f1a0f",
+      "models": [],
+      "createdAt": "2026-12-09T11:33:18.998Z",
+      "disabled": false,
+      "requests": 2,
+      "promptTokens": 10,
+      "completionTokens": 14,
+      "credits": null,
+      "quota": null,
+      "spent": 7.000049,
+      "rpm": 0,
+      "inputPerM": null,
+      "outputPerM": null,
+      "lastCost": 7,
+      "lastUsedAt": "2026-12-09T11:33:20.032Z"
+    },
+    {
+      "id": "k_81ca1264-afa3-486f-a442-57f75191cbc3",
+      "label": "余额客户",
+      "prefix": "sk-Gurfe4j",
+      "hash": "41ca205a8b2eedaf24b4807255af082386032585e1d97ed62373e9df606ac934",
+      "models": [],
+      "createdAt": "2026-12-09T11:33:18.999Z",
+      "disabled": false,
+      "requests": 0,
+      "promptTokens": 0,
+      "completionTokens": 0,
+      "credits": -9.5,
+      "quota": null,
+      "spent": 0,
+      "rpm": 0,
+      "inputPerM": null,
+      "outputPerM": null
+    }
+  ],
+  "salePricing": {
+    "input": 0,
+    "output": 1000000
+  }
+}

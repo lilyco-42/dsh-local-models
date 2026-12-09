@@ -1868,6 +1868,13 @@ window.__ModuleLoader__.load({
         h('div', { style: { marginBottom: '10px' } },
           h('button', { style: css.btn(false), disabled: !ledger.length, onClick: exportCsv }, '导出流水 CSV'),
         ),
+        sale?.catalog?.length
+          ? h('div', { style: { ...css.mono, marginBottom: '10px' } },
+              '可售模型（/v1/models 返回同一份）：',
+              h('br'),
+              sale.catalog.map((m) => m.id + (m.ready ? '（在跑）' : '（已停止）')).join('  ·  '),
+            )
+          : null,
         sale?.enabled
           ? h('div', { style: { ...css.mono, marginBottom: '14px' } },
               '给客户的地址：',

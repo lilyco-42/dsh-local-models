@@ -1,0 +1,100 @@
+{
+  "currentId": "m_test",
+  "models": [
+    {
+      "id": "m_test",
+      "name": "qwen3-1.7b",
+      "path": "/home/lilyco/文档/deepseek-harness/default-workspace/lyco开发/models/Qwen3-1.7B-Q4_K_M.gguf",
+      "sizeBytes": 1,
+      "port": 8602,
+      "apiKey": "server-key",
+      "addedAt": "2026-12-09T11:33:11.309Z",
+      "runtime": {
+        "pid": 739172,
+        "port": 8602
+      },
+      "launch": {
+        "contextSize": 32768,
+        "kvType": "q4_0",
+        "gpuLayers": 28,
+        "mmproj": null,
+        "tiers": [
+          4096,
+          8192,
+          16384,
+          32768
+        ],
+        "maxContext": 40960,
+        "nativeContext": 40960,
+        "kvBytesPerToken": 32256,
+        "disableThinking": false,
+        "mmprojAvailable": null
+      }
+    }
+  ],
+  "saleEnabled": true,
+  "saleKeys": [
+    {
+      "id": "k_a31c5013-0351-4e49-b8cf-62a369b05df3",
+      "label": "限速,客户",
+      "prefix": "sk-5HOtcIM",
+      "hash": "5437718be43dde65f8ea7b847f015587e69351f0c1d87f4056bf6cbac60f659f",
+      "models": [],
+      "createdAt": "2026-12-09T11:33:13.399Z",
+      "disabled": false,
+      "requests": 2,
+      "promptTokens": 10,
+      "completionTokens": 14,
+      "credits": 0.999902,
+      "quota": null,
+      "spent": 0.000098,
+      "rpm": 2,
+      "inputPerM": null,
+      "outputPerM": null,
+      "lastCost": 0.000049,
+      "lastUsedAt": "2026-12-09T11:33:13.420Z"
+    },
+    {
+      "id": "k_84ed7beb-f667-4dc4-b3b4-62af43375f4d",
+      "label": "不限客户",
+      "prefix": "sk-tHv8o8X",
+      "hash": "2a506c0725fe07028ba30879fed991d1725e02d6bf27ad170b44d096eef7dc5d",
+      "models": [],
+      "createdAt": "2026-12-09T11:33:13.401Z",
+      "disabled": false,
+      "requests": 2,
+      "promptTokens": 10,
+      "completionTokens": 14,
+      "credits": null,
+      "quota": null,
+      "spent": 7.000049,
+      "rpm": 0,
+      "inputPerM": null,
+      "outputPerM": null,
+      "lastCost": 7,
+      "lastUsedAt": "2026-12-09T11:33:14.435Z"
+    },
+    {
+      "id": "k_5de5aa5a-8149-4306-80c9-9ecb216b73ad",
+      "label": "余额客户",
+      "prefix": "sk-e5aK5xQ",
+      "hash": "a86b7b9718d52ef2ce93925113a4f2c9f2ec27636820fd7f0416ed98151d1022",
+      "models": [],
+      "createdAt": "2026-12-09T11:33:13.401Z",
+      "disabled": false,
+      "requests": 0,
+      "promptTokens": 0,
+      "completionTokens": 0,
+      "credits": -9.5,
+      "quota": null,
+      "spent": 0,
+      "rpm": 0,
+      "inputPerM": null,
+      "outputPerM": null
+    }
+  ],
+  "salePricing": {
+    "input": 0,
+    "output": 1000000
+  }
+}
