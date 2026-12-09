@@ -188,6 +188,13 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 面板：模型列表为空时，「添加本地模型」下面多一个「一键试用（自动装运行时 + 下载 Qwen3-0.6B + 启动）」，运行中显示阶段与字节；失败显示宿主原话。
 - 实测（AMD 780M / Vulkan / 临时 DSH_HOME）：`status.provider.ok = true` → quickstart 下载 396,705,472 字节 → `stage=done「完成：模型已启动并接入模型选择器」` → `running[0].port=8500` → `/health {"status":"ok"}` → provider 只有一条 `local-m-b906275f-…`。把假 ctx 的配置编辑器换成没有 `llm-pi-ai` 行的版本后：`provider = {ok:false, error:"宿主里没有 llm-pi-ai 配置行…"}`、`providerIssues = {"m_b906275f-…":"找不到 llm-pi-ai 配置行，无法自动注册"}`。
 - 教训：后台任务的「完成」必须定义成调用方能依赖的状态（文件在盘上**且**已登记），否则任何 watcher 都会和它抢同一个写入。
+### 客户走势：一行看清谁在突然放量
+
+- `saleReport` 的 `top[]` 每项多一个 `days: [{date, credits}]`，只含有数据的日期（不补零，补零要靠日历，容易把时区算歪）；
+- 面板用 8 级字符 `▁▂▃▄▅▆▇█` 画迷你柱，峰值归一到最高一级：`Math.round(v / peak * 7)`；
+- 只画前三名——卖家要看的是「谁突然翻倍」，不是完整柱状图；
+- 字符而不是 SVG：面板宽度由宿主决定，字符天然自适应、可复制到群里。
+
 ### 客户接入说明：卖的时候少打字
 
 - 建密钥成功后，面板下方直接给出可复制的 Markdown：`BASE_URL`、`API_KEY`、一行 curl、计费口径、`/v1/me` 用法；老密钥点行内「说明」也能生成（明文只剩前缀，契约里写清「创建时显示一次」）。

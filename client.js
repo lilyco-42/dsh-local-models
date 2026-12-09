@@ -1776,6 +1776,17 @@ window.__ModuleLoader__.load({
         })
       }
 
+      // Eight levels: enough to read a trend, few enough to stay one column wide.
+      const SPARK = '▁▂▃▄▅▆▇█'
+      const sparkline = (series) => {
+        if (!series?.length) return ''
+        const peak = Math.max(...series.map((p) => Number(p.credits) || 0), 1e-9)
+        return series.map((p) => {
+          const level = Math.min(SPARK.length - 1, Math.round((Number(p.credits) || 0) / peak * (SPARK.length - 1)))
+          return SPARK[level]
+        }).join('')
+      }
+
       const reportText = !report
         ? ''
         : [
@@ -1865,6 +1876,15 @@ window.__ModuleLoader__.load({
         ),
         notice ? h('div', { style: { color: 'var(--dsw-alias-label-error, #dc2626)', marginBottom: '10px' } }, String(notice)) : null,
         report ? h('div', { style: { ...css.mono, marginBottom: '12px' } }, reportText) : null,
+        report?.top?.length
+          ? h('div', { style: { ...css.mono, marginBottom: '12px' } },
+              ...report.top.slice(0, 3).map((row) =>
+                h('div', { key: row.keyId, style: { marginBottom: '2px' } },
+                  `${row.label || row.prefix} ${sparkline(row.days)} ${Number(row.credits).toFixed(6)} 积分`,
+                ),
+              ),
+            )
+          : null,
         h('div', { style: { marginBottom: '10px' } },
           h('button', { style: css.btn(false), disabled: !ledger.length, onClick: exportCsv }, '导出流水 CSV'),
         ),

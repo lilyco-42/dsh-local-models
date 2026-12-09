@@ -3296,9 +3296,12 @@ export function apply(ctx, config = {}) {
             prefix: item.prefix ?? '',
             calls: 0,
             credits: 0,
+            // Per-day spend, so the panel can draw a trend instead of a total.
+            days: new Map(),
           }
           key.calls += 1
           key.credits = Number((key.credits + credits).toFixed(6))
+          key.days.set(day, Number(((key.days.get(day) ?? 0) + credits).toFixed(6)))
           byKey.set(key.keyId, key)
           total.calls += 1
           total.credits = Number((total.credits + credits).toFixed(6))
@@ -3310,7 +3313,13 @@ export function apply(ctx, config = {}) {
           report: {
             today: { calls: todayBucket.calls, credits: todayBucket.credits, tokens: todayBucket.tokens },
             days: [...byDay.values()].sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 14),
-            top: [...byKey.values()].sort((a, b) => b.credits - a.credits).slice(0, 5),
+            top: [...byKey.values()]
+              .sort((a, b) => b.credits - a.credits)
+              .slice(0, 5)
+              .map(({ days, ...rest }) => ({
+                ...rest,
+                days: [...days.entries()].map(([date, credits]) => ({ date, credits })).sort((a, b) => (a.date < b.date ? -1 : 1)),
+              })),
             total,
           },
         }
