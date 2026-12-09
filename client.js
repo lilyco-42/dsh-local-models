@@ -44,6 +44,39 @@ window.__ModuleLoader__.load({
         'start.backend': START_HINTS.zh.backend,
         'start.memory': START_HINTS.zh.memory,
         'start.model': START_HINTS.zh.model,
+        'empty.title': '还没有添加本地模型',
+        'empty.add': '添加本地模型',
+        'empty.loading': '读取中…',
+        'empty.trial': '一键试用（自动装运行时 + 下载 Qwen3-0.6B + 启动）',
+        'empty.trialBusy': '正在准备…',
+        'empty.footnote': '选文件 → 读文件头 → 给出推荐参数 → 启动。',
+        'runtime.missing': '还没有可用的 llama-server。已查找：插件配置 serverExe、环境变量 LLAMA_SERVER、<模型目录>/bin/llama-server、PATH。',
+        'runtime.download': '下载运行时（约 40 MB）',
+        'runtime.downloading': '下载中…',
+        'runtime.done': '已安装 {what}',
+        'runtime.failed': '安装失败：{error}',
+        'runtime.cancelled': '已取消',
+        'runtime.installError': '下载运行时失败',
+        'card.start': '启动',
+        'card.stop': '停止',
+        'card.delete': '删除',
+        'card.working': '处理中…',
+        'card.running': '运行中 · {endpoint}  (pid {pid})',
+        'card.arch': '架构 {arch}',
+        'card.archUnknown': '架构 [—]',
+        'card.noLaunch': '无法自动生成启动参数：{error}',
+        'card.noProvider': '无法接入模型选择器：{error}',
+        'card.context': '上下文窗口',
+        'card.contextHint': '（显存够约 {max}K，模型原生 {native}K）',
+        'notice.started': '已启动并接入模型选择器（{endpoint}）。打开模型菜单即可选到它。',
+        'notice.startedNoRegister': '已启动（{endpoint}），但自动接入失败：{error}。可在设置里手动添加这个地址。',
+        'notice.savedRestart': '已保存，重启模型后生效',
+        'diag.open': '诊断',
+        'diag.hint': '导出环境、模型参数与日志尾部，方便贴给维护者',
+        'diag.title': '诊断报告',
+        'diag.copy': '复制',
+        'diag.download': '下载 .md',
+        'diag.close': '关闭',
       },
       en: {
         'panel.label': 'Local models',
@@ -58,11 +91,51 @@ window.__ModuleLoader__.load({
         'start.backend': START_HINTS.en.backend,
         'start.memory': START_HINTS.en.memory,
         'start.model': START_HINTS.en.model,
+        'empty.title': 'No local models yet',
+        'empty.add': 'Add a local model',
+        'empty.loading': 'Reading…',
+        'empty.trial': 'Quick start (installs the runtime, downloads Qwen3-0.6B, starts it)',
+        'empty.trialBusy': 'Preparing…',
+        'empty.footnote': 'Pick a file → read its header → get recommended parameters → start.',
+        'runtime.missing': 'No llama-server yet. Looked in: the plugin\'s serverExe, $LLAMA_SERVER, <model dir>/bin/llama-server, and PATH.',
+        'runtime.download': 'Download the runtime (~40 MB)',
+        'runtime.downloading': 'Downloading…',
+        'runtime.done': 'Installed {what}',
+        'runtime.failed': 'Install failed: {error}',
+        'runtime.cancelled': 'Cancelled',
+        'runtime.installError': 'Could not download the runtime',
+        'card.start': 'Start',
+        'card.stop': 'Stop',
+        'card.delete': 'Delete',
+        'card.working': 'Working…',
+        'card.running': 'Running · {endpoint}  (pid {pid})',
+        'card.arch': 'Arch {arch}',
+        'card.archUnknown': 'Arch [—]',
+        'card.noLaunch': 'Cannot derive launch parameters: {error}',
+        'card.noProvider': 'Not linked to the model picker: {error}',
+        'card.context': 'Context window',
+        'card.contextHint': '(fits about {max}K, model native {native}K)',
+        'notice.started': 'Started and linked to the model picker ({endpoint}). Open the model menu to pick it.',
+        'notice.startedNoRegister': 'Started ({endpoint}) but linking failed: {error}. Add that address in settings by hand.',
+        'notice.savedRestart': 'Saved; takes effect after restarting the model',
+        'diag.open': 'Diagnose',
+        'diag.hint': 'Dump the environment, every model\'s launch parameters and each log tail, ready to paste into an issue',
+        'diag.title': 'Diagnostic report',
+        'diag.copy': 'Copy',
+        'diag.download': 'Download .md',
+        'diag.close': 'Close',
       },
     }
 
+    /** `{name}` placeholders, so a translated sentence keeps one argument order. */
+    const fill = (text, params) =>
+      params
+        ? String(text).replace(/\{(\w+)\}/g, (whole, name) =>
+            Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : whole)
+        : String(text)
+
     /** Identity until apply() binds the host locale service. */
-    let t = (key, fallback) => (fallback === undefined ? key : fallback)
+    let t = (key, fallback, params) => fill(fallback === undefined ? key : fallback, params)
 
     /** Localised start-failure hint; '' when the reason code is unknown. */
     const startHint = (reason) => {
@@ -640,8 +713,8 @@ window.__ModuleLoader__.load({
           setNotice({
             kind: 'info',
             text: r.registered
-              ? `已启动并接入模型选择器（${r.endpoint}）。打开模型菜单即可选到它。`
-              : `已启动（${r.endpoint}），但自动接入失败：${r.registerError}。可在设置里手动添加这个地址。`,
+              ? t('notice.started', '已启动并接入模型选择器（{endpoint}）。打开模型菜单即可选到它。', { endpoint: r.endpoint })
+              : t('notice.startedNoRegister', '已启动（{endpoint}），但自动接入失败：{error}。可在设置里手动添加这个地址。', { endpoint: r.endpoint, error: r.registerError }),
           })
           refresh()
         })
@@ -802,26 +875,28 @@ window.__ModuleLoader__.load({
       const runtimeNote = runtimeBusy
         ? `${runtimeJob.stage} ${mb(runtimeJob.received)}${runtimeJob.total ? ` / ${mb(runtimeJob.total)}` : ''}`
         : runtimeJob?.state === 'done'
-          ? `已安装 ${runtimeJob.version || runtimeJob.file}`
+          ? t('runtime.done', '已安装 {what}', { what: runtimeJob.version || runtimeJob.file })
           : runtimeJob?.state === 'error'
-            ? `安装失败：${runtimeJob.error}`
-            : runtimeJob?.state === 'cancelled' ? '已取消' : ''
+            ? t('runtime.failed', '安装失败：{error}', { error: runtimeJob.error })
+            : runtimeJob?.state === 'cancelled' ? t('runtime.cancelled', '已取消') : ''
       const installRuntime = () => {
         setNotice(null)
         void call({ op: 'installRuntime' }).then((result) => {
-          if (!result?.ok) setNotice({ kind: 'error', text: result?.error ?? '下载运行时失败' })
+          if (!result?.ok) setNotice({ kind: 'error', text: result?.error ?? t('runtime.installError', '下载运行时失败') })
           refresh()
         })
       }
       const serverWarning = status && !status.serverExeFound
         ? h('div', { style: { ...css.mono, marginBottom: '10px' } },
-            '还没有可用的 llama-server。已查找：插件配置 serverExe、环境变量 LLAMA_SERVER、<模型目录>/bin/llama-server、PATH。',
+            t('runtime.missing', '还没有可用的 llama-server。已查找：插件配置 serverExe、环境变量 LLAMA_SERVER、<模型目录>/bin/llama-server、PATH。'),
             h('div', { style: { marginTop: '8px', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
               h('button', {
                 style: css.btn(!runtimeBusy),
                 disabled: runtimeBusy,
                 onClick: installRuntime,
-              }, runtimeBusy ? '下载中…' : '下载运行时（约 40 MB）'),
+              }, runtimeBusy
+                ? t('runtime.downloading', '下载中…')
+                : t('runtime.download', '下载运行时（约 40 MB）')),
               runtimeNote
                 ? h('span', {
                     style: {
@@ -875,17 +950,17 @@ window.__ModuleLoader__.load({
         setNotice({ kind: 'text', text: '诊断报告已下载' })
       }
       const diagnoseBar = h('div', { style: { ...css.row, marginBottom: '10px' } },
-        h('button', { style: css.btn(false), onClick: runDiagnose }, '诊断'),
-        h('span', { style: css.mono }, '导出环境、模型参数与日志尾部，方便贴给维护者'),
+        h('button', { style: css.btn(false), onClick: runDiagnose }, t('diag.open', '诊断')),
+        h('span', { style: css.mono }, t('diag.hint', '导出环境、模型参数与日志尾部，方便贴给维护者')),
       )
       const diagnoseBox = diagnosis
         ? h('div', { style: css.card },
             h('div', { style: css.row },
-              h('div', { style: { flex: '1 1 auto' } }, '诊断报告'),
+              h('div', { style: { flex: '1 1 auto' } }, t('diag.title', '诊断报告')),
               h('div', { style: { display: 'flex', gap: '8px' } },
-                h('button', { style: css.btn(false), onClick: copyDiagnosis }, '复制'),
-                h('button', { style: css.btn(false), onClick: downloadDiagnosis }, '下载 .md'),
-                h('button', { style: css.btn(false), onClick: () => setDiagnosis(null) }, '关闭'),
+                h('button', { style: css.btn(false), onClick: copyDiagnosis }, t('diag.copy', '复制')),
+                h('button', { style: css.btn(false), onClick: downloadDiagnosis }, t('diag.download', '下载 .md')),
+                h('button', { style: css.btn(false), onClick: () => setDiagnosis(null) }, t('diag.close', '关闭')),
               ),
             ),
             h('textarea', {
@@ -952,7 +1027,7 @@ window.__ModuleLoader__.load({
         style: css.btn(state.models.length === 0),
         onClick: () => { setNotice(null); setPending(null); setPicking(true) },
         disabled: busy,
-      }, busy ? '读取中…' : '添加本地模型')
+      }, busy ? t('empty.loading', '读取中…') : t('empty.add', '添加本地模型'))
 
       if (state.models.length === 0) {
         return h('div', null,
@@ -961,7 +1036,7 @@ window.__ModuleLoader__.load({
           diagnoseBar,
           diagnoseBox,
           h('div', { style: css.empty },
-            h('div', { style: { marginBottom: '16px' } }, '还没有添加本地模型'),
+            h('div', { style: { marginBottom: '16px' } }, t('empty.title', '还没有添加本地模型')),
             browser || pending ? null : addButton,
             // The whole point of a trial: one button, no decisions. It installs
             // the runtime when it is missing, then downloads and starts the
@@ -971,7 +1046,9 @@ window.__ModuleLoader__.load({
                 style: css.btn(true),
                 disabled: trialRunning,
                 onClick: runQuickstart,
-              }, trialRunning ? '正在准备…' : '一键试用（自动装运行时 + 下载 Qwen3-0.6B + 启动）'),
+              }, trialRunning
+                ? t('empty.trialBusy', '正在准备…')
+                : t('empty.trial', '一键试用（自动装运行时 + 下载 Qwen3-0.6B + 启动）')),
               trialNote
                 ? h('div', {
                     style: {
@@ -990,7 +1067,7 @@ window.__ModuleLoader__.load({
           preflight,
           noticeBar,
           h('p', { style: { ...css.mono, marginTop: '12px' } },
-            '选文件 → 读文件头 → 给出推荐参数 → 启动。'),
+            t('empty.footnote', '选文件 → 读文件头 → 给出推荐参数 → 启动。')),
         )
       }
 
@@ -1013,11 +1090,13 @@ window.__ModuleLoader__.load({
                 h('div', { style: { ...css.mono, marginTop: '4px' } },
                   // The file carries an internal architecture id (`qwen35`), not
                   // a product name; `archLabel` overrides what is shown.
-                  (m.archLabel ?? (m.architecture ? `架构 ${m.architecture}` : '架构 [—]'))
+                  (m.archLabel ?? (m.architecture
+                    ? t('card.arch', '架构 {arch}', { arch: m.architecture })
+                    : t('card.archUnknown', '架构 [—]')))
                   + ` · ${(m.sizeBytes / 1024 ** 3).toFixed(2)} GB`),
                 live
                   ? h('div', { style: { ...css.mono, marginTop: '4px' } },
-                      `运行中 · ${live.endpoint}  (pid ${live.pid})`)
+                      t('card.running', '运行中 · {endpoint}  (pid {pid})', { endpoint: live.endpoint, pid: live.pid }))
                   : null,
                 // Why start would refuse, in the Host's own words. Without it
                 // the button was simply disabled and the reason lived in a log.
@@ -1028,7 +1107,7 @@ window.__ModuleLoader__.load({
                         marginTop: '4px',
                         color: 'var(--dsw-alias-label-error, #dc2626)',
                       },
-                    }, `无法自动生成启动参数：${status.launchFailures[m.id]}`)
+                    }, t('card.noLaunch', '无法自动生成启动参数：{error}', { error: status.launchFailures[m.id] }))
                   : null,
                 // Registration can fail on its own — a host without the
                 // `llm-pi-ai` row, or a config write the editor rejected.
@@ -1039,7 +1118,7 @@ window.__ModuleLoader__.load({
                         marginTop: '4px',
                         color: 'var(--dsw-alias-label-error, #dc2626)',
                       },
-                    }, `无法接入模型选择器：${status.providerIssues[m.id]}`)
+                    }, t('card.noProvider', '无法接入模型选择器：{error}', { error: status.providerIssues[m.id] }))
                   : null,
               ),
               h('div', { style: { display: 'flex', gap: '8px', flex: 'none' } },
@@ -1047,8 +1126,10 @@ window.__ModuleLoader__.load({
                   style: css.btn(!live),
                   disabled: busyThis || !status?.serverExeFound,
                   onClick: () => live ? stopModel(m.id) : startModel(m.id),
-                }, busyThis ? '处理中…' : live ? '停止' : '启动'),
-                h('button', { style: css.btn(false), onClick: () => remove(m.id) }, '删除'),
+                }, busyThis
+                  ? t('card.working', '处理中…')
+                  : live ? t('card.stop', '停止') : t('card.start', '启动')),
+                h('button', { style: css.btn(false), onClick: () => remove(m.id) }, t('card.delete', '删除')),
               ),
             ),
 
@@ -1058,9 +1139,12 @@ window.__ModuleLoader__.load({
             (m.launch?.tiers ?? []).length
               ? h('div', { style: { marginTop: '10px' } },
                   h('div', { style: { ...css.mono, marginBottom: '6px' } },
-                    '上下文窗口'
+                    t('card.context', '上下文窗口')
                     + (m.launch.maxContext
-                      ? `（显存够约 ${Math.round(m.launch.maxContext / 1024)}K，模型原生 ${Math.round((m.launch.nativeContext ?? 0) / 1024)}K）`
+                      ? t('card.contextHint', '（显存够约 {max}K，模型原生 {native}K）', {
+                          max: Math.round(m.launch.maxContext / 1024),
+                          native: Math.round((m.launch.nativeContext ?? 0) / 1024),
+                        })
                       : ''),
                   ),
                   h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } },
@@ -2996,12 +3080,12 @@ const [queueText, setQueueText] = React.useState('')
         if (ctx.locale && typeof ctx.locale.register === 'function') {
           ctx.effect(() => ctx.locale.register(NS, DICTS), 'panel locale')
           const bound = ctx.locale.bind(NS)
-          t = (key, fallback) => {
+          t = (key, fallback, params) => {
             const value = bound(key)
-            if (typeof value !== 'string' || value === key) {
-              return fallback === undefined ? key : fallback
-            }
-            return value
+            const text = typeof value === 'string' && value !== key
+              ? value
+              : fallback === undefined ? key : fallback
+            return fill(text, params)
           }
         }
 
