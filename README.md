@@ -263,6 +263,43 @@ curl -fsSL https://raw.githubusercontent.com/lilyco-42/dsh-local-models/main/too
 
 私有或 gated 仓库需要令牌，三种给法（优先级从高到低）：配置项 `hfToken`、环境变量 `$HF_TOKEN`、`$HUGGING_FACE_HUB_TOKEN`。令牌只在请求头里带，不写日志。
 
+## 对外销售：每人一把密钥
+
+想让别人用你机器上的模型，最省事的不是把局域网开关打开再把同一个 `sk-` 发给所有人——那把密钥一泄露就得通知全部客户。面板里的「售卖」标签做的是另一件事：插件在 `salePort`（默认 8890）上起一个小代理，**每个客户一把自己的密钥**，各自可停用、可删除、可单独计数。
+
+```
+面板 → 售卖 → 开始对外销售
+面板 → 售卖 → 填客户名 → 新建密钥   （明文只显示这一次，插件只存 sha256）
+```
+
+客户那边就是一个标准的 OpenAI 客户端：
+
+```bash
+curl http://<你的地址>:8890/v1/chat/completions \
+  -H 'Authorization: Bearer sk-…客户自己的密钥…' \
+  -H 'content-type: application/json' \
+  -d '{"model":"local/<模型 id>","messages":[{"role":"user","content":"你好"}]}'
+```
+
+| 行为 | 说明 |
+| --- | --- |
+| 密钥 | `sk-` + 24 字节 base64url；库里只留 sha256 与前缀，明文只在创建时返回一次 |
+| 转发 | 客户密钥在代理处被换成该模型自己的 `apiKey`，客户永远看不到它 |
+| 模型选择 | `model` 写 `local/<模型 id>`；留空则用该密钥名下的第一个在跑模型 |
+| 计数 | 每次 2xx 调用的 `usage` 累加到这把密钥（缺 usage 时按字符估算），面板可见次数与 token |
+| 失败 | 缺密钥 401、密钥无效/停用 401、模型没在跑 503、模型不属于这把密钥 403 |
+| CORS | 允许任意来源与 `OPTIONS` 预检，浏览器里直接调也行 |
+| 重启 | `saleEnabled` 存在模型库里，客户端重启后代理自动回来 |
+
+地址列表取本机所有非回环 IPv4，包括 EasyTier/Tailscale 这类虚拟网卡，所以接进虚拟局域网后，直接把 `http://10.x.x.x:8890/v1` 发给对方即可。要暴露到公网，在前面加一层反代（例如 nginx/pingap 的 `location /seller/`）并透传 `Authorization`。
+
+配置：
+
+```yaml
+- id: dsh-local-models
+  config:
+    salePort: 8890
+```
 ## 推荐参数是怎么算的
 
 不是查表，是按你的显卡和文件实际声明的结构算出来的：

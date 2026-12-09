@@ -14,11 +14,11 @@ import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync }
 import { chmod, copyFile, readFile, readdir, rename, rm, stat, unlink } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import { freemem, homedir, networkInterfaces, totalmem } from 'node:os'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { basename, delimiter, dirname, extname, join } from 'node:path'
 import { execFile, spawn } from 'node:child_process'
 import { connect } from 'node:net'
-import { get as httpGet } from 'node:http'
+import { createServer, get as httpGet, request as httpRequest } from 'node:http'
 import { promisify } from 'node:util'
 import { kvBytesPerToken, readGguf } from './gguf.js'
 
@@ -61,6 +61,9 @@ const DEFAULTS = {
   // Default relay for the panel's one-click provider setup. Empty disables the
   // prefill but the field stays usable.
   relayUrl: 'https://dev.lain42.top/relay/v1',
+  // Port the resale proxy listens on when selling is switched on. One port for
+  // the whole plugin: every customer key picks its own model through `models`.
+  salePort: 8890,
   threads: 8,
   startupTimeoutMs: 180000,
   // Attach a matching vision projector automatically. It costs the same VRAM
@@ -1713,6 +1716,256 @@ export function apply(ctx, config = {}) {
 
   // ---- provider registration -----------------------------------------
 
+  // ---- sell your own API ----------------------------------------------
+  //
+  // A sold endpoint is more than the LAN switch: every customer needs a key of
+  // their own, so one can be revoked without rotating everyone's. llama-server
+  // takes a single --api-key, so this proxy sits in front of it, owns the
+  // customer keys, and forwards with the model's own key.
+
+  let saleServer = null
+  let saleSavedAt = 0
+
+  const saleKeys = (state) => {
+    if (!Array.isArray(state.saleKeys)) state.saleKeys = []
+    return state.saleKeys
+  }
+
+  const saleHash = (value) => createHash('sha256').update(String(value)).digest('hex')
+
+  /** What the panel may see: never the hash, only a prefix to recognise a key. */
+  const saleView = (entry) => ({
+    id: entry.id,
+    label: entry.label ?? '',
+    prefix: entry.prefix ?? '',
+    models: Array.isArray(entry.models) ? entry.models : [],
+    disabled: Boolean(entry.disabled),
+    createdAt: entry.createdAt ?? null,
+    lastUsedAt: entry.lastUsedAt ?? null,
+    requests: entry.requests ?? 0,
+    promptTokens: entry.promptTokens ?? 0,
+    completionTokens: entry.completionTokens ?? 0,
+  })
+
+  const saleAddresses = () => {
+    const port = saleServer?.address()?.port ?? cfg.salePort
+    const urls = ['http://127.0.0.1:' + port + '/v1']
+    for (const list of Object.values(networkInterfaces())) {
+      for (const item of list ?? []) {
+        if (item.family === 'IPv4' && !item.internal) urls.push('http://' + item.address + ':' + port + '/v1')
+      }
+    }
+    return urls
+  }
+
+  /** Rough token count for a body that carries no usage block. */
+  const estimateTokens = (text) => {
+    const cjk = (String(text).match(/[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff]/g) ?? []).length
+    return Math.max(1, cjk + Math.ceil((String(text).length - cjk) / 4))
+  }
+
+  /** Aggregate counters; a busy endpoint must not rewrite the store per call. */
+  const saleBump = (digest, promptTokens, completionTokens) => {
+    try {
+      const state = load()
+      const entry = saleKeys(state).find((k) => k.hash === digest)
+      if (!entry) return
+      entry.requests = (entry.requests ?? 0) + 1
+      entry.promptTokens = (entry.promptTokens ?? 0) + promptTokens
+      entry.completionTokens = (entry.completionTokens ?? 0) + completionTokens
+      entry.lastUsedAt = new Date().toISOString()
+      if (Date.now() - saleSavedAt > 1000) {
+        saleSavedAt = Date.now()
+        save(state)
+      }
+    } catch {
+      /* counters are best-effort; a failed write must not break the call */
+    }
+  }
+
+  const saleAuthorize = (req) => {
+    const raw = String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '').trim()
+    if (!raw) return { error: { status: 401, code: 'missing_key', message: '缺少 Authorization: Bearer <key>' } }
+    const state = load()
+    const digest = saleHash(raw)
+    const entry = saleKeys(state).find(
+      (key) =>
+        !key.disabled &&
+        typeof key.hash === 'string' &&
+        key.hash.length === digest.length &&
+        timingSafeEqual(Buffer.from(key.hash), Buffer.from(digest)),
+    )
+    if (!entry) return { error: { status: 401, code: 'invalid_key', message: '密钥无效或已停用' } }
+    return { entry, state, digest }
+  }
+
+  const saleAllowed = (entry, model) => {
+    const allow = Array.isArray(entry.models) ? entry.models.filter(Boolean) : []
+    if (!allow.length) return true
+    const names = [model.id, model.name, 'local/' + model.id, 'local/' + model.name]
+    return allow.some((name) => names.includes(name))
+  }
+
+  const salePick = (state, entry, wanted) => {
+    const live = state.models.filter((m) => running.has(m.id))
+    const named = (m) => [m.id, m.name, 'local/' + m.id, 'local/' + m.name].includes(wanted)
+    if (wanted) {
+      const target = live.find(named)
+      if (!target) return { error: { status: 404, code: 'model_not_found', message: '没有在跑的模型 ' + wanted } }
+      if (!saleAllowed(entry, target)) return { error: { status: 403, code: 'model_not_allowed', message: '这个密钥不能调用 ' + wanted } }
+      return { model: target }
+    }
+    const allowed = live.filter((m) => saleAllowed(entry, m))
+    if (!allowed.length) return { error: { status: 503, code: 'no_model_running', message: '名下的模型都还没启动' } }
+    return { model: allowed[0] }
+  }
+
+  const saleSend = (res, status, payload) => {
+    const body = JSON.stringify(payload)
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body) })
+    res.end(body)
+  }
+
+  const saleError = (res, failure) => saleSend(res, failure.status, { error: { type: 'invalid_request_error', code: failure.code, message: failure.message } })
+
+  /** Count what a finished response cost, from its usage block or by estimate. */
+  const saleSettle = (digest, requestBody, captured) => {
+    let promptTokens = 0
+    let completionTokens = 0
+    const usage = [...String(captured).matchAll(/"usage"\s*:\s*(\{[^{}]*\})/g)].pop()
+    if (usage) {
+      try {
+        const parsed = JSON.parse(usage[1])
+        promptTokens = Number(parsed.prompt_tokens ?? parsed.input_tokens ?? 0) || 0
+        completionTokens = Number(parsed.completion_tokens ?? parsed.output_tokens ?? 0) || 0
+      } catch {
+        /* a malformed usage block falls through to the estimate */
+      }
+    }
+    if (!promptTokens && !completionTokens) {
+      promptTokens = estimateTokens(requestBody)
+      completionTokens = estimateTokens(captured)
+    }
+    saleBump(digest, promptTokens, completionTokens)
+  }
+
+  const saleForward = (req, res, url, auth, requestBody, target) => {
+    const headers = { 'content-type': 'application/json', accept: String(req.headers.accept ?? 'application/json') }
+    // The customer's key stops here: llama-server only ever sees its own.
+    if (target.apiKey) headers.authorization = 'Bearer ' + target.apiKey
+    const upstream = httpRequest(
+      { host: '127.0.0.1', port: target.port, path: url.pathname + url.search, method: 'POST', headers },
+      (up) => {
+        res.writeHead(up.statusCode ?? 502, {
+          'content-type': String(up.headers['content-type'] ?? 'application/json'),
+          'cache-control': 'no-cache',
+        })
+        let captured = ''
+        up.on('data', (chunk) => {
+          // 512 KiB is enough for any usage block, and keeps a long stream cheap.
+          if (captured.length < 512 * 1024) captured += chunk.toString('utf8')
+          res.write(chunk)
+        })
+        up.on('end', () => {
+          res.end()
+          // A rejected call was not a served one: only 2xx counts against the
+          // customer's usage.
+          if ((up.statusCode ?? 500) < 400) saleSettle(auth.digest, requestBody, captured)
+        })
+        up.on('error', () => res.end())
+      },
+    )
+    upstream.on('error', (error) => {
+      if (!res.headersSent) saleSend(res, 502, { error: { type: 'api_error', code: 'upstream_failed', message: '转发失败：' + error.message } })
+      else res.end()
+    })
+    upstream.end(requestBody)
+  }
+
+  const saleHandler = (req, res) => {
+    res.setHeader('access-control-allow-origin', '*')
+    res.setHeader('access-control-allow-headers', 'authorization, content-type')
+    res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS')
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204)
+      res.end()
+      return
+    }
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    const auth = saleAuthorize(req)
+    if (auth.error) return saleError(res, auth.error)
+
+    if (req.method === 'GET' && (url.pathname === '/v1/models' || url.pathname === '/models')) {
+      const live = auth.state.models.filter((m) => running.has(m.id) && saleAllowed(auth.entry, m))
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify({
+        object: 'list',
+        data: live.map((m) => ({ id: 'local/' + m.id, object: 'model', created: 0, owned_by: 'local-models' })),
+      }))
+      return
+    }
+
+    if (req.method !== 'POST' || !/^\/v1\/(chat\/completions|completions|embeddings|responses)$/.test(url.pathname)) {
+      return saleError(res, { status: 404, code: 'unknown_route', message: '不支持的路径 ' + url.pathname })
+    }
+
+    const chunks = []
+    let size = 0
+    let stopped = false
+    req.on('data', (chunk) => {
+      if (stopped) return
+      size += chunk.length
+      if (size > 8 * 1024 * 1024) {
+        stopped = true
+        saleError(res, { status: 413, code: 'too_large', message: '请求体超过 8 MB' })
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      if (stopped) return
+      const requestBody = Buffer.concat(chunks).toString('utf8')
+      let payload = {}
+      try {
+        payload = requestBody ? JSON.parse(requestBody) : {}
+      } catch {
+        return saleError(res, { status: 400, code: 'bad_json', message: '请求体不是 JSON' })
+      }
+      const picked = salePick(auth.state, auth.entry, typeof payload.model === 'string' ? payload.model : '')
+      if (picked.error) return saleError(res, picked.error)
+      saleForward(req, res, url, auth, requestBody, picked.model)
+    })
+  }
+
+  const ensureSaleServer = () =>
+    new Promise((resolve) => {
+      if (saleServer) return resolve({ ok: true, port: saleServer.address()?.port ?? cfg.salePort })
+      const server = createServer(saleHandler)
+      server.on('error', (error) => resolve({ ok: false, error: '端口 ' + cfg.salePort + ' 无法监听：' + error.message }))
+      server.listen(cfg.salePort, '0.0.0.0', () => {
+        saleServer = server
+        resolve({ ok: true, port: cfg.salePort })
+      })
+    })
+
+  const closeSaleServer = () => {
+    if (!saleServer) return
+    const server = saleServer
+    saleServer = null
+    try {
+      server.close()
+    } catch {
+      /* already gone */
+    }
+  }
+
+  const saleState = () => ({
+    enabled: Boolean(saleServer),
+    port: saleServer?.address()?.port ?? cfg.salePort,
+    urls: saleAddresses(),
+    keys: saleKeys(load()).map(saleView),
+  })
+
   // ---- relay / provider onboarding ------------------------------------
 
   /**
@@ -2733,6 +2986,61 @@ export function apply(ctx, config = {}) {
         return { ok: true, results }
       }
 
+      // ---- selling: customer keys and the proxy that enforces them ----
+      case 'sale':
+        return { ok: true, sale: saleState() }
+
+      case 'saleEnable': {
+        const want = Boolean(args.enable)
+        const state = load()
+        state.saleEnabled = want
+        save(state)
+        if (!want) {
+          closeSaleServer()
+          return { ok: true, sale: saleState() }
+        }
+        const started = await ensureSaleServer()
+        if (!started.ok) return { ok: false, error: started.error, sale: saleState() }
+        return { ok: true, sale: saleState() }
+      }
+
+      case 'saleKeyCreate': {
+        const state = load()
+        const keys = saleKeys(state)
+        const raw = 'sk-' + randomBytes(18).toString('base64url')
+        const entry = {
+          id: 'k_' + randomUUID(),
+          label: typeof args.label === 'string' && args.label.trim() ? args.label.trim() : '客户 ' + (keys.length + 1),
+          prefix: raw.slice(0, 10),
+          hash: saleHash(raw),
+          models: Array.isArray(args.models)
+            ? args.models.filter((name) => typeof name === 'string' && name.trim()).map((name) => name.trim())
+            : [],
+          createdAt: new Date().toISOString(),
+          disabled: false,
+          requests: 0,
+          promptTokens: 0,
+          completionTokens: 0,
+        }
+        keys.push(entry)
+        save(state)
+        // The plaintext key leaves exactly once: only its hash is stored.
+        return { ok: true, key: raw, entry: saleView(entry), sale: saleState() }
+      }
+
+      case 'saleKeyDelete':
+      case 'saleKeyToggle': {
+        const state = load()
+        const keys = saleKeys(state)
+        const index = keys.findIndex((k) => k.id === args.id)
+        if (index < 0) return { ok: false, error: '找不到这个密钥' }
+        if (op === 'saleKeyDelete') keys.splice(index, 1)
+        else keys[index].disabled = Boolean(args.disabled)
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
+
+
       // ---- start / stop / status ----
       case 'status': {
         pruneRunning()
@@ -2785,6 +3093,9 @@ export function apply(ctx, config = {}) {
           provider: providerHost(),
           // Per-model registration failures, so the card can explain itself.
           providerIssues: Object.fromEntries(providerIssues),
+          // Selling state: whether the proxy is listening, the URLs a customer
+          // can be handed, and the key list without any secret material.
+          sale: saleState(),
           // Progress of the one-click trial, if one has ever run.
           quickstart: quickstartJob
             ? {
@@ -2841,6 +3152,15 @@ export function apply(ctx, config = {}) {
       }),
     'dsh-local-models: bridge',
   )
+
+  // Selling survives a restart: the proxy comes back with the plugin.
+  ctx.effect(() => {
+    void (async () => {
+      if (!load().saleEnabled) return
+      await ensureSaleServer()
+    })()
+    return () => closeSaleServer()
+  }, 'dsh-local-models: sale proxy')
 
   // Reclaim anything a previous session left running, then own the cleanup of
   // whatever this session starts.

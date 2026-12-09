@@ -1643,6 +1643,114 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Sell the local models: one key per customer, enforced by the proxy. */
+    function SaleTab() {
+      const [sale, setSale] = React.useState(null)
+      const [busy, setBusy] = React.useState(false)
+      const [notice, setNotice] = React.useState(null)
+      const [label, setLabel] = React.useState('')
+      const [fresh, setFresh] = React.useState(null)
+
+      const refresh = React.useCallback(() => {
+        void call({ op: 'sale' }).then((r) => {
+          if (r.ok) setSale(r.sale)
+        })
+      }, [])
+
+      React.useEffect(() => {
+        refresh()
+        const timer = setInterval(refresh, 5000)
+        return () => clearInterval(timer)
+      }, [refresh])
+
+      const toggle = () => {
+        setBusy(true)
+        setNotice(null)
+        void call({ op: 'saleEnable', enable: !sale?.enabled }).then((r) => {
+          setBusy(false)
+          if (r.ok) setSale(r.sale)
+          else setNotice(r.error ?? '开启失败')
+        })
+      }
+
+      const create = () => {
+        setBusy(true)
+        setNotice(null)
+        setFresh(null)
+        void call({ op: 'saleKeyCreate', label }).then((r) => {
+          setBusy(false)
+          if (!r.ok) return setNotice(r.error ?? '创建失败')
+          setSale(r.sale)
+          setFresh(r.key)
+          setLabel('')
+        })
+      }
+
+      const drop = (entry) => {
+        void call({ op: 'saleKeyDelete', id: entry.id }).then((r) => {
+          if (r.ok) setSale(r.sale)
+        })
+      }
+
+      const flip = (entry) => {
+        void call({ op: 'saleKeyToggle', id: entry.id, disabled: !entry.disabled }).then((r) => {
+          if (r.ok) setSale(r.sale)
+        })
+      }
+
+      const keys = sale?.keys ?? []
+      const tokenText = (entry) => `${entry.requests} 次 · ${entry.promptTokens + entry.completionTokens} tokens`
+
+      const freshLine = !fresh ? null : h('div', { style: { ...css.mono, marginTop: '8px', wordBreak: 'break-all' } },
+        `新密钥（只显示这一次）：${fresh}`,
+        h('br'),
+        '把它发给客户；插件只存哈希，丢了只能重新建一把。',
+      )
+
+      const keyRow = (entry) => h('div', { key: entry.id, style: css.row },
+        h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
+          h('div', null, entry.label || '未命名'),
+          h('div', { style: css.mono }, `${entry.prefix}… · ${tokenText(entry)}`),
+        ),
+        h('button', { style: css.btn(false), onClick: () => flip(entry) }, entry.disabled ? '启用' : '停用'),
+        h('button', { style: css.btn(false), onClick: () => drop(entry) }, '删除'),
+      )
+
+      return h('div', null,
+        h('div', { style: { ...css.mono, marginBottom: '12px' } },
+          '打开后插件在 salePort 上监听，客户拿各自的密钥调用 /v1；密钥转发时被换成模型自己的密钥，客户永远看不到它。',
+        ),
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '10px' } },
+          h('button', { style: css.btn(true), disabled: busy, onClick: toggle },
+            busy ? '正在切换…' : sale?.enabled ? '停止对外销售' : '开始对外销售',
+          ),
+          h('span', { style: css.mono }, sale?.enabled ? `正在监听 :${sale.port}` : '没有监听'),
+        ),
+        notice ? h('div', { style: { color: 'var(--dsw-alias-label-error, #dc2626)', marginBottom: '10px' } }, String(notice)) : null,
+        sale?.enabled
+          ? h('div', { style: { ...css.mono, marginBottom: '14px' } },
+              '给客户的地址：',
+              h('br'),
+              (sale.urls ?? []).join('  '),
+            )
+          : null,
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '10px' } },
+          h('input', {
+            value: label,
+            placeholder: '客户名，例如 老王',
+            onChange: (event) => setLabel(event.target.value),
+            onKeyDown: (event) => { if (event.key === 'Enter') create() },
+            style: { ...css.tierInput, flex: '1 1 auto' },
+          }),
+          h('button', { style: css.btn(false), disabled: busy, onClick: create }, '新建密钥'),
+        ),
+        freshLine,
+        keys.length
+          ? h('div', null, keys.map(keyRow))
+          : h('div', { style: css.empty }, '还没有客户密钥。新建一把，把它发给对方就能按量调用。'),
+      )
+    }
+
     /** The panel root. */
     function LocalModelsPanel() {
       const [tab, setTab] = React.useState('installed')
@@ -1662,9 +1770,19 @@ window.__ModuleLoader__.load({
             style: css.tab(tab === 'relay'),
             onClick: () => setTab('relay'),
           }, '中转站'),
+          h('button', {
+            style: css.tab(tab === 'sale'),
+            onClick: () => setTab('sale'),
+          }, '售卖'),
         ),
         h('div', { style: css.body },
-          tab === 'relay' ? h(RelayTab) : tab === 'installed' ? h(InstalledTab) : h(MarketTab),
+          tab === 'relay'
+            ? h(RelayTab)
+            : tab === 'sale'
+              ? h(SaleTab)
+              : tab === 'installed'
+                ? h(InstalledTab)
+                : h(MarketTab),
         ),
       )
     }

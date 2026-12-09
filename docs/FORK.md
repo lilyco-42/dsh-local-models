@@ -188,3 +188,13 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 面板：模型列表为空时，「添加本地模型」下面多一个「一键试用（自动装运行时 + 下载 Qwen3-0.6B + 启动）」，运行中显示阶段与字节；失败显示宿主原话。
 - 实测（AMD 780M / Vulkan / 临时 DSH_HOME）：`status.provider.ok = true` → quickstart 下载 396,705,472 字节 → `stage=done「完成：模型已启动并接入模型选择器」` → `running[0].port=8500` → `/health {"status":"ok"}` → provider 只有一条 `local-m-b906275f-…`。把假 ctx 的配置编辑器换成没有 `llm-pi-ai` 行的版本后：`provider = {ok:false, error:"宿主里没有 llm-pi-ai 配置行…"}`、`providerIssues = {"m_b906275f-…":"找不到 llm-pi-ai 配置行，无法自动注册"}`。
 - 教训：后台任务的「完成」必须定义成调用方能依赖的状态（文件在盘上**且**已登记），否则任何 watcher 都会和它抢同一个写入。
+### 对外销售：每客户一把密钥（`salePort`）
+
+- llama-server 只认一个 `--api-key`，所以「多人各一把」必须在它前面放代理。插件自己在 `salePort`（默认 8890）起一个 `node:http` 服务，监听 `0.0.0.0`，把 `/v1/chat/completions|completions|embeddings|responses` 与 `/v1/models` 转发给当前在跑的模型。
+- 密钥库里只存 `sha256(key)` 与前缀：`saleView()` 返回的对象永远不含 hash，创建时把明文返回一次。比较用 `timingSafeEqual`，逐个比对等长 hex。
+- 转发时 `Authorization` 被换成 `Bearer <model.apiKey>`，客户端密钥不出本机；`accept` 透传以便 SSE 流式回包原样转发。
+- 计数只统计 2xx：`saleSettle()` 从响应里抓最后一个 `"usage":{…}`（非流式与流式同一条路径），没有 usage 就按 `estimateTokens()` 估算（CJK 1 字 1 token，其余 4 字 1 token）。写库节流 1 秒，聚合数字丢一秒无所谓。
+- 错误码固定：`missing_key`/`invalid_key` 401、`model_not_allowed` 403、`model_not_found` 404、`unknown_route` 404、`too_large` 413、`bad_json` 400、`no_model_running` 503、`upstream_failed` 502。
+- 状态与开关：`sale` / `saleEnable` / `saleKeyCreate` / `saleKeyToggle` / `saleKeyDelete`；`state.saleEnabled` 落盘，`ctx.effect` 在插件加载时按它自动恢复监听，卸载时 `closeSaleServer()`。
+- 地址列表用 `networkInterfaces()` 里所有非回环 IPv4，EasyTier 的 `etlain42`、Tailscale、docker 网桥都会出现——接进虚拟局域网就能直接给对端 `http://10.x.x.x:8890/v1`。
+- 实测（假上游，`sell-home` 临时 DSH_HOME）：无密钥 401、错密钥 401、正确密钥 200 且 usage 5/7 累加、`model=local/other` 404、`/v1/models` 返回 `local/m_test`；面板 jsdom 5 条断言（标签、状态、地址、新密钥、密钥行）全绿。
