@@ -132,6 +132,70 @@ window.__ModuleLoader__.load({
         'relay.keyHint': '只写进凭据库，配置文件里只出现变量名。',
         'relay.busy': '正在接入…',
         'relay.connect': '接入',
+        'sale.errEnable': '开启失败',
+        'sale.errSave': '保存失败',
+        'sale.buyOpen': '自助购买已开放：客户打开 /buy 下单',
+        'sale.buyClosed': '自助购买已关闭',
+        'sale.errConfirm': '确认失败',
+        'sale.orderConfirmed': '订单 {id} 已确认，密钥等客户到 /buy 查询时显示一次',
+        'sale.errCancel': '取消失败',
+        'sale.orderCancelled': '订单 {id} 已取消',
+        'sale.errTrial': '切换试用失败',
+        'sale.errCreate': '创建失败',
+        'sale.errRotate': '换密钥失败',
+        'sale.rotated': '已换新密钥：{label} 的旧密钥立即失效，余额与用量不变。',
+        'sale.unnamed': '未命名',
+        'sale.errReset': '归零失败',
+        'sale.errTopup': '充值失败',
+        'sale.errPublic': '保存地址失败',
+        'sale.errQueue': '设置失败',
+        'sale.queueSet': '同时在途上限：{value}',
+        'sale.unlimited': '不限',
+        'sale.errSmoke': '自检失败',
+        'sale.smokePass': '自检通过',
+        'sale.smokeFail': '自检有一项没过',
+        'sale.errCors': '设置失败',
+        'sale.corsSet': '跨域来源：{value}',
+        'sale.corsNone': '不允许浏览器直接调用',
+        'sale.errModify': '修改失败',
+        'sale.noteSaved': '充值说明已保存',
+        'sale.errNote': '保存说明失败',
+        'sale.errPrice': '保存价格失败',
+        'sale.tokenText': '{calls} 次 · {tokens} tokens',
+        'sale.errExport': '导出失败',
+        'sale.exported': '已导出 {rows} 行',
+        'sale.errImport': '导入失败',
+        'sale.restored': '已恢复 {added} 把密钥（共 {keys} 把）· {topups} 笔收款{extra}',
+        'sale.restoredPrice': ' · 价格已恢复',
+        'sale.restoredTrial': ' · 试用设置已恢复',
+        'sale.errBackup': '备份失败',
+        'sale.backedUp': '已备份 {keys} 把密钥、{ledger} 条流水（{kb} KB）',
+        'sale.reportToday': '今日 {calls} 次调用 · {tokens} tokens · {credits} 积分',
+        'sale.reportTotal': ' · 累计 {calls} 次 / {credits} 积分',
+        'sale.freshKey': '新密钥（只显示这一次）：{key}',
+        'sale.freshHint': '把它发给客户；插件只存哈希，丢了只能重新建一把。',
+        'sale.keyHidden': 'sk-（创建时显示一次）',
+        'sale.inviteTitle': '模型接口（{label}）：',
+        'sale.customer': '客户',
+        'sale.inviteCurl': 'curl 试一下（一行就够）：',
+        'sale.invitePrice': '计费：输入 {input} 积分 / 百万 token，输出 {output} 积分 / 百万 token（1 元 = 10 积分）。',
+        'sale.inviteCompat': 'OpenAI 兼容：base_url 填 BASE_URL、api_key 填 API_KEY，SDK 不用改。',
+        'sale.inviteHeaders': '响应头 x-sale-credits 是本次花费、x-sale-balance 是剩余积分；GET /v1/me 查余额与用量。',
+        'sale.inviteRate': '有速率限制时，响应头 x-ratelimit-limit / x-ratelimit-remaining / x-ratelimit-reset 告诉你还能打多少、多久恢复；429 另带 retry-after。',
+        'sale.inviteStatement': '对账：GET /v1/statement 直接返回这份对账单（Markdown），或者打开 /account 粘贴密钥自助查看。',
+        'sale.inviteTopupNote': '充值：{note}',
+        'sale.inviteTopupPlain': '充值：联系卖家（余额不足时接口会返回 402 并附上充值方式）',
+        'sale.followOrder': '下单未付款',
+        'sale.followBroke': '余额用完',
+        'sale.followExpired': '已到期',
+        'sale.followQuota': '额度用完',
+        'sale.followExpiring': '快到期',
+        'sale.followLow': '余额偏低',
+        'sale.followIdle': '两周没调用',
+        'sale.followNever': '建好还没用过',
+        'sale.forever': '永久',
+        'sale.daysLeft': '剩 {days} 天',
+        'sale.expired': '已过期',
       },
       en: {
         'panel.label': 'Local models',
@@ -234,6 +298,70 @@ window.__ModuleLoader__.load({
         'relay.keyHint': 'Only written to the vault; the config file just names the variable.',
         'relay.busy': 'Connecting…',
         'relay.connect': 'Connect',
+        'sale.errEnable': 'Could not turn it on',
+        'sale.errSave': 'Could not save',
+        'sale.buyOpen': 'Self-service buying is on — customers order at /buy',
+        'sale.buyClosed': 'Self-service buying is off',
+        'sale.errConfirm': 'Could not confirm',
+        'sale.orderConfirmed': 'Order {id} confirmed; the key appears once when the customer checks /buy',
+        'sale.errCancel': 'Could not cancel',
+        'sale.orderCancelled': 'Order {id} cancelled',
+        'sale.errTrial': 'Could not switch the trial',
+        'sale.errCreate': 'Could not create',
+        'sale.errRotate': 'Could not rotate',
+        'sale.rotated': 'New secret for {label}: the old one stopped working, balance and usage unchanged.',
+        'sale.unnamed': 'unnamed',
+        'sale.errReset': 'Could not reset',
+        'sale.errTopup': 'Could not top up',
+        'sale.errPublic': 'Could not save the address',
+        'sale.errQueue': 'Could not save',
+        'sale.queueSet': 'Shop-wide in-flight limit: {value}',
+        'sale.unlimited': 'unlimited',
+        'sale.errSmoke': 'Self-check could not run',
+        'sale.smokePass': 'Self-check passed',
+        'sale.smokeFail': 'Self-check failed one step',
+        'sale.errCors': 'Could not save',
+        'sale.corsSet': 'Allowed origins: {value}',
+        'sale.corsNone': 'browsers may not call it directly',
+        'sale.errModify': 'Could not change',
+        'sale.noteSaved': 'Top-up note saved',
+        'sale.errNote': 'Could not save the note',
+        'sale.errPrice': 'Could not save the price',
+        'sale.tokenText': '{calls} calls · {tokens} tokens',
+        'sale.errExport': 'Could not export',
+        'sale.exported': 'Exported {rows} rows',
+        'sale.errImport': 'Could not import',
+        'sale.restored': 'Restored {added} keys ({keys} in total) · {topups} top-ups{extra}',
+        'sale.restoredPrice': ' · prices restored',
+        'sale.restoredTrial': ' · trial settings restored',
+        'sale.errBackup': 'Could not back up',
+        'sale.backedUp': 'Backed up {keys} keys and {ledger} ledger rows ({kb} KB)',
+        'sale.reportToday': '{calls} calls today · {tokens} tokens · {credits} credits',
+        'sale.reportTotal': ' · {calls} all time / {credits} credits',
+        'sale.freshKey': 'New key (shown only once): {key}',
+        'sale.freshHint': 'Send it to the customer; only its hash is stored, so a lost key has to be recreated.',
+        'sale.keyHidden': 'sk-… (shown once when created)',
+        'sale.inviteTitle': 'Model endpoint ({label}):',
+        'sale.customer': 'customer',
+        'sale.inviteCurl': 'One-line curl to check it:',
+        'sale.invitePrice': 'Billing: {input} credits per million input tokens, {output} per million output (1 yuan = 10 credits).',
+        'sale.inviteCompat': 'OpenAI-compatible: put BASE_URL in base_url and API_KEY in api_key, no SDK change needed.',
+        'sale.inviteHeaders': 'The x-sale-credits response header is what this call cost, x-sale-balance is what is left; GET /v1/me returns both.',
+        'sale.inviteRate': 'When rate limited, x-ratelimit-limit / -remaining / -reset say how many calls are left and when they come back; a 429 also carries retry-after.',
+        'sale.inviteStatement': 'Reconciliation: GET /v1/statement returns this statement as Markdown, or open /account and paste the key.',
+        'sale.inviteTopupNote': 'Top-ups: {note}',
+        'sale.inviteTopupPlain': 'Top-ups: ask the seller (a 402 response includes how to pay)',
+        'sale.followOrder': 'ordered, never paid',
+        'sale.followBroke': 'ran out of credits',
+        'sale.followExpired': 'expired',
+        'sale.followQuota': 'quota spent',
+        'sale.followExpiring': 'expiring soon',
+        'sale.followLow': 'low balance',
+        'sale.followIdle': 'idle for two weeks',
+        'sale.followNever': 'never used',
+        'sale.forever': 'never expires',
+        'sale.daysLeft': '{days} days left',
+        'sale.expired': 'expired',
       },
     }
 
@@ -2157,7 +2285,7 @@ const [queueText, setQueueText] = React.useState('')
         void call({ op: 'saleEnable', enable: !sale?.enabled }).then((r) => {
           setBusy(false)
           if (r.ok) setSale(r.sale)
-          else setNotice(r.error ?? '开启失败')
+          else setNotice(r.error ?? t('sale.errEnable', '开启失败'))
         })
       }
 
@@ -2165,9 +2293,11 @@ const [queueText, setQueueText] = React.useState('')
         setBusy(true)
         void call({ op: 'saleBuySet', enabled, note: buyNote, plans: plansText }).then((r) => {
           setBusy(false)
-          if (!r.ok) return setNotice(r.error ?? '保存失败')
+          if (!r.ok) return setNotice(r.error ?? t('sale.errSave', '保存失败'))
           setSale(r.sale)
-          setNotice(enabled ? '自助购买已开放：客户打开 /buy 下单' : '自助购买已关闭')
+          setNotice(enabled
+            ? t('sale.buyOpen', '自助购买已开放：客户打开 /buy 下单')
+            : t('sale.buyClosed', '自助购买已关闭'))
         })
       }
 
@@ -2175,9 +2305,9 @@ const [queueText, setQueueText] = React.useState('')
         setBusy(true)
         void call({ op: 'saleOrderConfirm', id }).then((r) => {
           setBusy(false)
-          if (!r.ok) return setNotice(r.error ?? '确认失败')
+          if (!r.ok) return setNotice(r.error ?? t('sale.errConfirm', '确认失败'))
           setSale(r.sale)
-          setNotice(`订单 ${id} 已确认，密钥等客户到 /buy 查询时显示一次`)
+          setNotice(t('sale.orderConfirmed', '订单 {id} 已确认，密钥等客户到 /buy 查询时显示一次', { id }))
         })
       }
 
@@ -2185,9 +2315,9 @@ const [queueText, setQueueText] = React.useState('')
         setBusy(true)
         void call({ op: 'saleOrderCancel', id }).then((r) => {
           setBusy(false)
-          if (!r.ok) return setNotice(r.error ?? '取消失败')
+          if (!r.ok) return setNotice(r.error ?? t('sale.errCancel', '取消失败'))
           setSale(r.sale)
-          setNotice(`订单 ${id} 已取消`)
+          setNotice(t('sale.orderCancelled', '订单 {id} 已取消', { id }))
         })
       }
 
@@ -2196,7 +2326,7 @@ const [queueText, setQueueText] = React.useState('')
         void call({ op: 'saleTrialSet', enabled: !sale?.trial?.enabled }).then((r) => {
           setBusy(false)
           if (r.ok) setSale(r.sale)
-          else setNotice(r.error ?? '切换试用失败')
+          else setNotice(r.error ?? t('sale.errTrial', '切换试用失败'))
         })
       }
 
@@ -2222,7 +2352,7 @@ const [queueText, setQueueText] = React.useState('')
         const allowed = allow.split(',').map((one) => one.trim()).filter(Boolean)
         void call({ op: 'saleKeyCreate', label, credits: balanceCap, rpm: limit, quota: periodQuota, dailyQuota: dayQuota, concurrency: inFlight, models: allowed, days: expiryDays }).then((r) => {
           setBusy(false)
-          if (!r.ok) return setNotice(r.error ?? '创建失败')
+          if (!r.ok) return setNotice(r.error ?? t('sale.errCreate', '创建失败'))
           setSale(r.sale)
           setFresh(r.key)
           setLabel('')
@@ -2250,23 +2380,25 @@ const [queueText, setQueueText] = React.useState('')
       // Rotating keeps the customer: same id, same balance, new secret.
       const rotate = (entry) => {
         void call({ op: 'saleKeyRotate', id: entry.id }).then((r) => {
-          if (!r.ok) return setNotice(r.error ?? '换密钥失败')
+          if (!r.ok) return setNotice(r.error ?? t('sale.errRotate', '换密钥失败'))
           setSale(r.sale)
           setFresh(r.key)
-          setNotice(`已换新密钥：${entry.label || '未命名'} 的旧密钥立即失效，余额与用量不变。`)
+          setNotice(t('sale.rotated', '已换新密钥：{label} 的旧密钥立即失效，余额与用量不变。', {
+            label: entry.label || t('sale.unnamed', '未命名'),
+          }))
         })
       }
       const resetQuota = (entry) => {
         void call({ op: 'saleKeyReset', id: entry.id }).then((r) => {
           if (r.ok) setSale(r.sale)
-          else setNotice(r.error ?? '归零失败')
+          else setNotice(r.error ?? t('sale.errReset', '归零失败'))
         })
       }
 
       const topUp = (entry, add) => {
         void call({ op: 'saleKeyCredit', id: entry.id, add, note: topupNote }).then((r) => {
           if (r.ok) setSale(r.sale)
-          else setNotice(r.error ?? '充值失败')
+          else setNotice(r.error ?? t('sale.errTopup', '充值失败'))
         })
       }
 
@@ -2275,7 +2407,7 @@ const [queueText, setQueueText] = React.useState('')
         void call({ op: 'salePublic', url: publicUrl }).then((r) => {
           setBusy(false)
           if (r.ok) setSale(r.sale)
-          else setNotice(r.error ?? '保存地址失败')
+          else setNotice(r.error ?? t('sale.errPublic', '保存地址失败'))
         })
       }
 
@@ -2283,9 +2415,11 @@ const [queueText, setQueueText] = React.useState('')
       // customer must not become five parallel calls on a single GPU.
       const saveQueue = () => {
         void call({ op: 'saleQueueSet', max: Number(queueText) }).then((r) => {
-          if (!r.ok) return setNotice(r.error ?? '设置失败')
+          if (!r.ok) return setNotice(r.error ?? t('sale.errQueue', '设置失败'))
           setSale(r.sale)
-          setNotice(`同时在途上限：${r.sale.queue.max || '不限'}`)
+          setNotice(t('sale.queueSet', '同时在途上限：{value}', {
+            value: r.sale.queue.max || t('sale.unlimited', '不限'),
+          }))
         })
       }
       // One real call through the sale port, then the temporary key is deleted.
@@ -2294,9 +2428,9 @@ const [queueText, setQueueText] = React.useState('')
         setSmoke(null)
         void call({ op: 'saleSmoke' }).then((r) => {
           setSmoking(false)
-          if (!r.ok && !r.steps) return setNotice(r.error ?? '自检失败')
+          if (!r.ok && !r.steps) return setNotice(r.error ?? t('sale.errSmoke', '自检失败'))
           setSmoke({ ok: r.ok, steps: r.steps ?? [], credits: r.credits })
-          setNotice(r.ok ? '自检通过' : '自检有一项没过')
+          setNotice(r.ok ? t('sale.smokePass', '自检通过') : t('sale.smokeFail', '自检有一项没过'))
           refresh()
         })
       }
@@ -2304,9 +2438,11 @@ const [queueText, setQueueText] = React.useState('')
       // lets any page spend a key that leaks.
       const saveCors = () => {
         void call({ op: 'saleCorsSet', origins: corsText }).then((r) => {
-          if (!r.ok) return setNotice(r.error ?? '设置失败')
+          if (!r.ok) return setNotice(r.error ?? t('sale.errCors', '设置失败'))
           setSale(r.sale)
-          setNotice('跨域来源：' + (r.sale.cors || '不允许浏览器直接调用'))
+          setNotice(t('sale.corsSet', '跨域来源：{value}', {
+            value: r.sale.cors || t('sale.corsNone', '不允许浏览器直接调用'),
+          }))
         })
       }
       const toggleAutoStart = () => {
@@ -2314,7 +2450,7 @@ const [queueText, setQueueText] = React.useState('')
         void call({ op: 'saleAutoStartSet', enabled: !sale?.autoStart }).then((r) => {
           setBusy(false)
           if (r.ok) setSale(r.sale)
-          else setNotice(r.error ?? '修改失败')
+          else setNotice(r.error ?? t('sale.errModify', '修改失败'))
         })
       }
 
@@ -2322,8 +2458,8 @@ const [queueText, setQueueText] = React.useState('')
         setBusy(true)
         void call({ op: 'saleTopupSet', note: saleNote }).then((r) => {
           setBusy(false)
-          if (r.ok) { setSale(r.sale); setNotice('充值说明已保存') }
-          else setNotice(r.error ?? '保存说明失败')
+          if (r.ok) { setSale(r.sale); setNotice(t('sale.noteSaved', '充值说明已保存')) }
+          else setNotice(r.error ?? t('sale.errNote', '保存说明失败'))
         })
       }
 
@@ -2332,16 +2468,18 @@ const [queueText, setQueueText] = React.useState('')
         void call({ op: 'salePricing', input: Number(pricing.input), output: Number(pricing.output) }).then((r) => {
           setBusy(false)
           if (r.ok) setSale(r.sale)
-          else setNotice(r.error ?? '保存价格失败')
+          else setNotice(r.error ?? t('sale.errPrice', '保存价格失败'))
         })
       }
 
       const keys = sale?.keys ?? []
-      const tokenText = (entry) => `${entry.requests} 次 · ${entry.promptTokens + entry.completionTokens} tokens`
-      const money = (value) => (value == null ? '不限' : Number(value).toFixed(6))
+      const tokenText = (entry) => t('sale.tokenText', '{calls} 次 · {tokens} tokens', {
+        calls: entry.requests, tokens: entry.promptTokens + entry.completionTokens,
+      })
+      const money = (value) => (value == null ? t('sale.unlimited', '不限') : Number(value).toFixed(6))
       const exportCsv = () => {
         void call({ op: 'saleExport' }).then((r) => {
-          if (!r.ok) return setNotice(r.error ?? '导出失败')
+          if (!r.ok) return setNotice(r.error ?? t('sale.errExport', '导出失败'))
           const blob = new Blob([r.csv], { type: 'text/csv;charset=utf-8' })
           const href = URL.createObjectURL(blob)
           const link = document.createElement('a')
@@ -2351,7 +2489,7 @@ const [queueText, setQueueText] = React.useState('')
           link.click()
           document.body.removeChild(link)
           URL.revokeObjectURL(href)
-          setNotice(`已导出 ${r.rows} 行`)
+          setNotice(t('sale.exported', '已导出 {rows} 行', { rows: r.rows }))
         })
       }
 
@@ -2362,16 +2500,22 @@ const [queueText, setQueueText] = React.useState('')
         setBusy(true)
         void call({ op: 'saleRestore', json: restoreText }).then((r) => {
           setBusy(false)
-          if (!r.ok) return setNotice(r.error ?? '导入失败')
+          if (!r.ok) return setNotice(r.error ?? t('sale.errImport', '导入失败'))
           setSale(r.sale)
           setRestoreText('')
           setRestoreOpen(false)
-          setNotice(`已恢复 ${r.added} 把密钥（共 ${r.keys} 把）· ${r.topups} 笔收款${r.pricing ? ' · 价格已恢复' : ''}${r.trial ? ' · 试用设置已恢复' : ''}`)
+          setNotice(t('sale.restored', '已恢复 {added} 把密钥（共 {keys} 把）· {topups} 笔收款{extra}', {
+            added: r.added,
+            keys: r.keys,
+            topups: r.topups,
+            extra: (r.pricing ? t('sale.restoredPrice', ' · 价格已恢复') : '')
+              + (r.trial ? t('sale.restoredTrial', ' · 试用设置已恢复') : ''),
+          }))
         })
       }
       const backupAll = () => {
         void call({ op: 'saleBackup' }).then((r) => {
-          if (!r.ok) return setNotice(r.error ?? '备份失败')
+          if (!r.ok) return setNotice(r.error ?? t('sale.errBackup', '备份失败'))
           const blob = new Blob([r.json], { type: 'application/json;charset=utf-8' })
           const href = URL.createObjectURL(blob)
           const link = document.createElement('a')
@@ -2381,7 +2525,9 @@ const [queueText, setQueueText] = React.useState('')
           link.click()
           document.body.removeChild(link)
           URL.revokeObjectURL(href)
-          setNotice(`已备份 ${r.keys} 把密钥、${r.ledger} 条流水（${(r.bytes / 1024).toFixed(0)} KB）`)
+          setNotice(t('sale.backedUp', '已备份 {keys} 把密钥、{ledger} 条流水（{kb} KB）', {
+            keys: r.keys, ledger: r.ledger, kb: (r.bytes / 1024).toFixed(0),
+          }))
         })
       }
 
@@ -2399,15 +2545,19 @@ const [queueText, setQueueText] = React.useState('')
       const reportText = !report
         ? ''
         : [
-            `今日 ${report.today.calls} 次调用 · ${report.today.tokens} tokens · ${Number(report.today.credits).toFixed(6)} 积分`,
-            ` · 累计 ${report.total.calls} 次 / ${Number(report.total.credits).toFixed(6)} 积分`,
+            t('sale.reportToday', '今日 {calls} 次调用 · {tokens} tokens · {credits} 积分', {
+              calls: report.today.calls, tokens: report.today.tokens, credits: Number(report.today.credits).toFixed(6),
+            }),
+            t('sale.reportTotal', ' · 累计 {calls} 次 / {credits} 积分', {
+              calls: report.total.calls, credits: Number(report.total.credits).toFixed(6),
+            }),
             report.top.length ? ` · Top ${report.top[0].label} ${Number(report.top[0].credits).toFixed(6)}` : '',
           ].join('')
 
       const freshLine = !fresh ? null : h('div', { style: { ...css.mono, marginTop: '8px', wordBreak: 'break-all' } },
-        `新密钥（只显示这一次）：${fresh}`,
+        t('sale.freshKey', '新密钥（只显示这一次）：{key}', { key: fresh }),
         h('br'),
-        '把它发给客户；插件只存哈希，丢了只能重新建一把。',
+        t('sale.freshHint', '把它发给客户；插件只存哈希，丢了只能重新建一把。'),
       )
 
       /**
@@ -2418,39 +2568,52 @@ const [queueText, setQueueText] = React.useState('')
         const base = sale?.publicUrl || (sale?.urls ?? [])[0] || `http://127.0.0.1:${sale?.port ?? 8890}/v1`
         const price = pricing ?? sale?.pricing ?? { input: 1.5, output: 6 }
         const model = sale?.keys?.find((k) => k.models?.length)?.models?.[0] ?? 'local/…'
-        const shown = key ?? 'sk-（创建时显示一次）'
+        const shown = key ?? t('sale.keyHidden', 'sk-（创建时显示一次）')
         return [
-          `模型接口（${label || '客户'}）：`,
+          t('sale.inviteTitle', '模型接口（{label}）：', { label: label || t('sale.customer', '客户') }),
           '',
           '```',
           `BASE_URL=${base}`,
           `API_KEY=${shown}`,
           '```',
           '',
-          'curl 试一下（一行就够）：',
+          t('sale.inviteCurl', 'curl 试一下（一行就够）：'),
           '',
           '```bash',
           `curl -X POST ${base}/chat/completions -H 'authorization: Bearer ${shown}' -H 'content-type: application/json' -d '{"model":"${model}","messages":[{"role":"user","content":"你好"}]}'`,
           '```',
           '',
-          `计费：输入 ${price.input} 积分 / 百万 token，输出 ${price.output} 积分 / 百万 token（1 元 = 10 积分）。`,
-          'OpenAI 兼容：base_url 填 BASE_URL、api_key 填 API_KEY，SDK 不用改。',
-          '响应头 x-sale-credits 是本次花费、x-sale-balance 是剩余积分；GET /v1/me 查余额与用量。',
-          '有速率限制时，响应头 x-ratelimit-limit / x-ratelimit-remaining / x-ratelimit-reset 告诉你还能打多少、多久恢复；429 另带 retry-after。',
-          '对账：GET /v1/statement 直接返回这份对账单（Markdown），或者打开 /account 粘贴密钥自助查看。',
-          sale?.topupNote ? `充值：${sale.topupNote}` : '充值：联系卖家（余额不足时接口会返回 402 并附上充值方式）',
+          t('sale.invitePrice', '计费：输入 {input} 积分 / 百万 token，输出 {output} 积分 / 百万 token（1 元 = 10 积分）。', {
+            input: price.input, output: price.output,
+          }),
+          t('sale.inviteCompat', 'OpenAI 兼容：base_url 填 BASE_URL、api_key 填 API_KEY，SDK 不用改。'),
+          t('sale.inviteHeaders', '响应头 x-sale-credits 是本次花费、x-sale-balance 是剩余积分；GET /v1/me 查余额与用量。'),
+          t('sale.inviteRate', '有速率限制时，响应头 x-ratelimit-limit / x-ratelimit-remaining / x-ratelimit-reset 告诉你还能打多少、多久恢复；429 另带 retry-after。'),
+          t('sale.inviteStatement', '对账：GET /v1/statement 直接返回这份对账单（Markdown），或者打开 /account 粘贴密钥自助查看。'),
+          sale?.topupNote
+            ? t('sale.inviteTopupNote', '充值：{note}', { note: sale.topupNote })
+            : t('sale.inviteTopupPlain', '充值：联系卖家（余额不足时接口会返回 402 并附上充值方式）'),
         ].join('\n')
       }
 
       // "剩 3 天" reads better than a timestamp, and "已过期" must be loud:
       // the customer already got 403 by the time the seller opens this panel.
       // One short label per follow-up reason; the sentence itself comes from the host.
-      const FOLLOW_LABELS = { order_stale: '下单未付款', broke: '余额用完', expired: '已到期', quota_done: '额度用完', expiring: '快到期', low_credits: '余额偏低', idle: '两周没调用', never_used: '建好还没用过' }
+      const FOLLOW_LABELS = {
+        order_stale: t('sale.followOrder', '下单未付款'),
+        broke: t('sale.followBroke', '余额用完'),
+        expired: t('sale.followExpired', '已到期'),
+        quota_done: t('sale.followQuota', '额度用完'),
+        expiring: t('sale.followExpiring', '快到期'),
+        low_credits: t('sale.followLow', '余额偏低'),
+        idle: t('sale.followIdle', '两周没调用'),
+        never_used: t('sale.followNever', '建好还没用过'),
+      }
 
       const expiryText = (entry) => {
-        if (!entry.expiresAt) return '永久'
+        if (!entry.expiresAt) return t('sale.forever', '永久')
         const left = Math.ceil((Number(entry.expiresAt) - Date.now()) / 86400000)
-        return left > 0 ? `剩 ${left} 天` : '已过期'
+        return left > 0 ? t('sale.daysLeft', '剩 {days} 天', { days: left }) : t('sale.expired', '已过期')
       }
 
       const extend = (entry, days) => {
