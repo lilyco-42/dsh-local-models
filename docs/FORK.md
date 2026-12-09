@@ -555,3 +555,12 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 放弃时写 `state.restartStopped = { id, at, attempts }`，面板显示「已连续失败 N 次，停止重试」；手动启动成功后这行自动消失。
 - 面板开关是 `autoRestartSet`，落 `state.autoRestart`；关闭时不重启也不保留 `lastRestart`，免得下次打开看到一条历史记录以为刚崩过。
 - 实测（工作区 `restart-e2e.mjs` + `fake-crashy.mjs`：`/health` 200 后 1.5s 自杀）：`LAST_RESTART attempt 3 delay 6000` → `GAVE_UP attempts 3` → `RUNNING_END []`；关掉开关后再崩 `NO_RESTART_WHEN_OFF true`；手动停止 `STOP_NO_RESTART true []`。单测 `test/restart-plan.test.mjs` 6 条。
+
+### 未付款的订单会自己过期
+
+- 判定是纯函数 `saleOrderExpire(orders, { now, hours = 48 })`，只返回需要关闭的 id，不直接改数据：调用方决定什么时候落盘，测试也不必造文件。
+- 关闭发生在三处：客户下单前、客户查询前、卖家打开「订单」列表时。前两处是「别让三周前的空购物车挡住今天的买家」，第三处是「不刷新页面也要看到真相」——都只在真的改变了状态时才 save。
+- 过期不等于删除，也不等于取消。这笔钱可能两天后才到账，所以 `saleOrderConfirm` 接受 expired，确认后照常签发密钥；`/buy` 的查询会明说「钱如果已经付了，联系卖家仍能补发」。多一个 expired 状态，就是为了不把「没等到」当成「不要了」。
+- 面板的「确认收款」按钮对 pending 和 expired 都显示，取消按钮只在 pending：一个已经过期又被卖家确认的订单不该残留取消入口。
+- 客户侧 show() 不再把原始 JSON 丢进 pre：密钥、订单行、付款方式、提示分四段打印，密钥单独一行——之前客户拿到的是 {"ok":true,...}，得自己从里面抠。
+- 实测（工作区 buy-expire-e2e.mjs）：连下三单后第四单 429 too_many_orders → 把三单时间提到 49 小时前 → 第四单 200 → 查询 expired 并提示已自动关闭 → 面板状态 pending,expired,expired,expired → 卖家确认过期单 paid → 客户查询直接拿到 key。
