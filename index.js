@@ -103,6 +103,33 @@ export const saleQueueFull = (inflight, limit) => {
   if (!Number.isFinite(cap) || cap <= 0) return false
   return Number(inflight ?? 0) >= cap
 }
+/**
+ * Which Origin may call the shop from a browser. Empty list means no CORS at
+ * all: a browser client gets nothing, which is the safe default for a port a
+ * stranger may reach. '*' or '*.example.com' opt the seller in explicitly.
+ */
+export function saleCorsOrigin(patterns, origin) {
+  const wanted = String(origin ?? '').trim()
+  if (!wanted) return ''
+  const list = (Array.isArray(patterns) ? patterns : String(patterns ?? '').split(','))
+    .map((one) => String(one ?? '').trim().toLowerCase())
+    .filter(Boolean)
+  if (!list.length) return ''
+  const lower = wanted.toLowerCase()
+  const host = lower.replace(/^https?:\/\//, '').split('/')[0].split(':')[0]
+  for (const pattern of list) {
+    if (pattern === '*') return wanted
+    if (pattern === lower) return wanted
+    // '*.example.com' also matches the bare domain: a customer who owns the
+    // apex and its subdomains should not need two entries.
+    if (pattern.startsWith('*.')) {
+      const tail = pattern.slice(1)
+      if (host.endsWith(tail) || host === tail.slice(1)) return wanted
+    }
+  }
+  return ''
+}
+
 export const saleConcurrencyBlocked = (inflight, limit) => {
   const cap = Number(limit ?? 0)
   if (!Number.isFinite(cap) || cap <= 0) return false
@@ -413,6 +440,7 @@ const DEFAULTS = {
   // Shop-wide ceiling on in-flight calls. 0 = unlimited; one GPU usually
   // wants 1-2 so a queue never builds up behind a single card.
   saleMaxInflight: 0,
+  saleCors: '',
   threads: 8,
   startupTimeoutMs: 180000,
   // Attach a matching vision projector automatically. It costs the same VRAM
@@ -2471,7 +2499,9 @@ const saleInflight = new Map()
 
   /** One JSON line per served call: the invoice trail the counts cannot give. */
   const saleLedgerPath = () => join(storeDir, 'sale-ledger.jsonl')
-  const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
+  // Headers a browser client is allowed to read back from a cross-site call.
+const CORS_EXPOSE = 'x-lain42-credits, x-lain42-balance, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset, retry-after'
+const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
   const LEDGER_KEEP_FILES = 12
   const LEDGER_READ_BYTES = 8 * 1024 * 1024
 
@@ -2986,11 +3016,38 @@ const saleInflight = new Map()
     upstream.end(requestBody)
   }
 
+  // A shop on a public port must not answer '*' to every website: that hands
+  // any page on the internet the ability to spend a key that leaks. The
+  // seller names the sites they trust, and nothing else is allowed.
+  const saleCorsOriginOf = () => load().saleCors ?? cfg.saleCors ?? ''
+  const saleCorsHeaders = (req, res) => {
+    const origin = String(req.headers?.origin ?? '')
+    if (!origin) return ''
+    const allowed = saleCorsOrigin(saleCorsOriginOf(), origin)
+    if (!allowed) return ''
+    res.setHeader('access-control-allow-origin', allowed)
+    res.setHeader('vary', 'origin')
+    // Without this a browser cannot read the price of a call it just made.
+    res.setHeader('access-control-expose-headers', CORS_EXPOSE)
+    return allowed
+  }
+
   const saleHandler = (req, res) => {
-    res.setHeader('access-control-allow-origin', '*')
-    res.setHeader('access-control-allow-headers', 'authorization, content-type')
-    res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS')
+    saleCorsHeaders(req, res)
     if (req.method === 'OPTIONS') {
+      const origin = String(req.headers?.origin ?? '')
+      if (!origin) {
+        res.writeHead(204)
+        res.end()
+        return
+      }
+      const allowed = saleCorsOrigin(saleCorsOriginOf(), origin)
+      if (!allowed) {
+        return saleError(res, { status: 403, code: 'cors_origin', message: '来源不在卖家的允许清单里：' + origin })
+      }
+      res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS')
+      res.setHeader('access-control-allow-headers', 'authorization, content-type')
+      res.setHeader('access-control-max-age', '600')
       res.writeHead(204)
       res.end()
       return
@@ -3280,6 +3337,7 @@ const saleInflight = new Map()
       '  <li>流式与非流式都支持；非流式响应头 <code>x-lain42-credits</code> 是本次花费、<code>x-lain42-balance</code> 是剩余额度。</li>',
       '  <li>中途断开连接不计费：已经吐出的 token 才计价，没人看的回答不烧钱。</li>',
       '  <li>不计量（没设余额）的密钥不扣费；本分钟剩余次数在 <code>x-ratelimit-*</code> 响应头里。</li>',
+      '  <li>浏览器直接调用需要卖家把来源加进跨域清单；没加时页面会看到 CORS 报错，不是密钥的问题。</li>',
       '</ul>',
       '<h2>错误码</h2>',
       '<table><tr><th>code</th><th>HTTP</th><th>含义</th></tr>' +
@@ -3291,6 +3349,7 @@ const saleInflight = new Map()
         '<tr><td><code>too_large</code></td><td>413</td><td>请求体超过卖家设定的上限</td></tr>' +
         '<tr><td><code>rate_limited</code> / <code>too_many_inflight</code></td><td>429</td><td>超出每分钟次数或在途请求上限</td></tr>' +
         '<tr><td><code>queue_full</code></td><td>503</td><td>本店同时在途请求已满，按 <code>retry-after</code> 秒后重试</td></tr>' +
+        '<tr><td><code>cors_origin</code></td><td>403</td><td>这个网页的来源不在卖家的跨域清单里</td></tr>' +
       '<tr><td><code>upstream_timeout</code></td><td>504</td><td>模型在超时时间内没有回应</td></tr>' +
         '<tr><td><code>key_expired</code></td><td>403</td><td>密钥到期了，联系卖家续期（余额和对账单仍可查看）</td></tr>' +
           '<tr><td><code>upstream_auth</code></td><td>502</td><td>本机模型拒绝了插件持有的密钥（卖家侧问题，不是你的密钥）</td></tr>' +
@@ -3644,6 +3703,7 @@ const saleInflight = new Map()
         max: Number(state.saleMaxInflight ?? cfg.saleMaxInflight ?? 0),
         live: [...saleInflight.values()].reduce((sum, n) => sum + n, 0),
       },
+      cors: String(state.saleCors ?? cfg.saleCors ?? ''),
       keys: saleKeys(state).map(saleView),
       topups: (Array.isArray(state.saleTopups) ? state.saleTopups : []).slice(-20).reverse(),
       // What /v1/models will answer, so the panel can show the same list.
@@ -5134,6 +5194,20 @@ const saleInflight = new Map()
 
       // Load a stopped model on demand for a paying call.
       // The shop-wide ceiling: how many calls may be in flight at once.
+      // Which websites may call the shop straight from a browser.
+      case 'saleCorsSet': {
+        const state = load()
+        const list = (Array.isArray(args.origins) ? args.origins : String(args.origins ?? '').split(','))
+          .map((one) => String(one ?? '').trim())
+          .filter(Boolean)
+        for (const one of list) {
+          const ok = one === '*' || /^https?:\/\/[^\s/]+$/i.test(one) || /^\*\.[a-z0-9][a-z0-9.-]*$/i.test(one)
+          if (!ok) return { ok: false, error: '跨域来源要写成 https://example.com、*.example.com 或 *：' + one }
+        }
+        state.saleCors = list.join(',')
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
       case 'saleQueueSet': {
         const state = load()
         const next = Number(args.max)

@@ -49,6 +49,8 @@
         saleAutoStart: false
         # 全店同时在途上限：0 = 不限。本机只有一张显卡时建议 1-2。
         saleMaxInflight: 0
+        # 跨域来源：浏览器直连时填 https://app.example.com 或 *.example.com，逗号分隔。空 = 不允许浏览器调用。
+        saleCors: ''
         # 自助购买页（/buy）：客户选套餐下单，卖家在面板确认收款后才生成密钥。
         # 没有任何支付网关参与，确认这一步是人工的。
         saleBuy: false
