@@ -537,3 +537,12 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 为什么是「附加」而不是「替换」：hint 是猜测，原始错误与日志路径是证据；用户把面板文字贴进 issue 时，两者都要在场。
 - 实测（工作区 `hint-e2e.mjs` + `fake-old-server.sh`，后者只打 `error: unknown argument: --reasoning` 然后 exit 1）：`OK false`、`REASON args`、`HINT 这个 llama-server 不认识插件给的参数（多半是版本太旧）…`、`LOGTAIL_HAS_FLAG true`。
 - 单测 `test/server-log.test.mjs` 7 条（五类 + 未知不猜 + 空输入不崩）。
+
+### 英文用户：面板先翻「骨架」，正文慢慢来
+
+- 插件原来只有中文，而宿主给客户端插件暴露 `ctx.locale.register(namespace, { zh, en })` 与 `ctx.locale.bind(namespace)`，一直没用上。
+- 本轮只翻「骨架」：面板名、四个标签、五类启动失败提示。正文（空状态、错误、表单标签）留到后面按块搬 —— 一次全搬的 diff 没人能审。
+- `t()` 的初值是恒等函数，返回调用点的中文原文；`apply()` 里检测到 `ctx.locale` 才注册并重新绑定。所以旧宿主、单测、SSR 冒烟都不需要伪造 locale 服务。
+- 启动失败按宿主返回的机器可读 `reason` 选英文句子，后面仍拼上 llama-server 的原始报错：翻译是给用户看的，原文是给 issue 用的。
+- 插槽注册的 `label` 在 `apply()` 时求值，所以语言切换要等下一次 `apply()`（宿主换语言会重载客户端插件）；面板内的按钮则在每次渲染时读 `t`，立即生效。
+- 实测 `test/locale.test.mjs`：在沙箱里 `new Function('window', code)` 跑 `client.js`，假 `ctx` 捕获 `locale.register` 与 `slots.register` 的参数 —— zh/en 键集合一致、英文值不含 CJK、label 跟随语言、无服务时回落中文。

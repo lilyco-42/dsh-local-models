@@ -235,6 +235,10 @@ curl -fsSL https://raw.githubusercontent.com/lilyco-42/dsh-local-models/main/too
 
 密钥有三种来源，按顺序取：`--key` / `--key-file`、环境变量、`~/.dsh/.credentials.yaml` 的 `refs`。配置文件里永远只有变量名，不写密钥值。
 
+### 界面语言
+
+面板向宿主的 `ctx.locale` 注册 `local-models` 命名空间的 zh/en 字典：面板名、四个标签、启动失败的五类提示会跟随客户端语言（英文为 `Local models` / `Installed` / `Market` / `Relay` / `Selling`）。旧宿主没有 locale 服务时 `t()` 退化成恒等函数，面板照常显示中文，不会因为缺服务而空白。表单与空状态这类长文案还在中文，按块迁移中。
+
 ### 在面板里接入（不用重启）
 
 侧边栏「本地模型」→「中转站」标签：填地址、供应商 id、密钥，点「接入」。宿主侧走的是配置编辑器与凭据服务，写完立刻通知 `llm-pi-ai`，模型菜单里当场就能选，不需要重启客户端。
