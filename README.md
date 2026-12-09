@@ -292,6 +292,7 @@ curl http://<你的地址>:8890/v1/chat/completions \
 | 限速 | 每把密钥可设「每分钟次数」，超了 429（先判限速再判余额） |
 | 对账 | 非流式响应带 `x-sale-credits`（本次扣费）与 `x-sale-balance`（剩余）；流式没法在头里报价，只在结束时结算 |
 | 流水 | 每次 2xx 调用追加一行 JSON 到 `<模型目录>/sale-ledger.jsonl`（0600），面板底部「最近调用」就是它 |
+| 自助查询 | 客户自己 `GET /v1/me` 看余额、限速、累计 tokens；**余额为负或已被限速时照样能查** |
 | CORS | 允许任意来源与 `OPTIONS` 预检，浏览器里直接调也行 |
 | 重启 | `saleEnabled` 与密钥表都存在模型库里，客户端重启后代理自动回来 |
 
@@ -313,6 +314,16 @@ curl http://<你的地址>:8890/v1/chat/completions \
 | 数字 | 计量：每次 2xx 从余额里扣 `prompt×输入价 + completion×输出价`，精确到 1e-6 积分 |
 
 扣到 0 或负数后，这把密钥的下一次调用返回 402 `insufficient_credits`，别的密钥照常。
+
+客户可以自己查账，不用来问你：
+
+```bash
+curl -s http://127.0.0.1:8890/v1/me -H 'Authorization: Bearer sk-…'
+# {"object":"account","key":"sk-O1VZxzL…","credits":4.997908,"rpm":0,
+#  "requests":2,"prompt_tokens":27,"completion_tokens":335,"pricing":{"input":1.5,"output":6}}
+```
+
+`/v1/me` 走的是「轻鉴权」：只验密钥，不占限速配额、不判余额——不然客户余额一耗尽就再也查不到自己欠多少。
 
 流水按行追加，不重写整个文件：`sale-ledger.jsonl` 每行一条 `{at, keyId, label, model, promptTokens, completionTokens, credits, balance, stream}`，客户拿它对自己的账，你拿它对总额。计数被限速或进程被杀也不会丢这笔账——记账永远先写盘，再返回响应。流式调用同样计费，只是把结算放在流的末尾——那时响应头已经发出去了，所以流式请求拿不到 `x-sale-credits`，需要用 `/v1/models` 或面板看累计值。
 

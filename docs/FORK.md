@@ -217,3 +217,4 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 读到半行（进程被杀）时跳过该行而不是抛错：账单里少一行比整个接口 500 好。
 - 面板「最近调用」是 `saleLedger` op 的 `limit: 20`，5 秒轮询刷新，按 `keyId` 过滤可以看单个客户的账。
 - 实测（真 1.7B，plugin 自己起的 llama-server）：两次调用 `credits=0.001055/0.001037`，`balance` 4.998945→4.997908，`requests` 2、`promptTokens` 54、`completionTokens` 335，与流水逐条对得上；余额扣到负后 402。
+- `GET /v1/me` 是客户自助查账：`saleAuthorize(req, soft=true)` 跳过 rpm 与余额判定，只验密钥。反过来的话，余额一耗尽客户就被 402 挡住，连「我还欠多少」都问不出来——账单接口不参与计费链路的风控。

@@ -1837,7 +1837,11 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  const saleAuthorize = (req) => {
+  /**
+   * `soft` skips the rate limit and the balance check: asking your own balance
+   * must work even when the key is broke or throttled.
+   */
+  const saleAuthorize = (req, soft = false) => {
     const raw = String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '').trim()
     if (!raw) return { error: { status: 401, code: 'missing_key', message: '缺少 Authorization: Bearer <key>' } }
     const state = load()
@@ -1854,7 +1858,7 @@ export function apply(ctx, config = {}) {
     // Rate limit first: a flood costs nothing to reject and must not reach the
     // balance check, or a broken client would drain a funded key by retrying.
     const rpm = Number(entry.rpm ?? 0)
-    if (rpm > 0) {
+    if (!soft && rpm > 0) {
       const now = Date.now()
       const hits = (saleHits.get(digest) ?? []).filter((at) => now - at < 60000)
       if (hits.length >= rpm) return { error: { status: 429, code: 'rate_limited', message: '超过每分钟 ' + rpm + ' 次限制' } }
@@ -1862,7 +1866,7 @@ export function apply(ctx, config = {}) {
       saleHits.set(digest, hits)
     }
 
-    if (entry.credits != null && Number(entry.credits) <= 0) {
+    if (!soft && entry.credits != null && Number(entry.credits) <= 0) {
       return { error: { status: 402, code: 'insufficient_credits', message: '余额不足：' + Number(entry.credits).toFixed(6) + ' 积分' } }
     }
     return { entry, state, digest }
@@ -1992,8 +1996,28 @@ export function apply(ctx, config = {}) {
       return
     }
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-    const auth = saleAuthorize(req)
+    const meRoute = req.method === 'GET' && (url.pathname === '/v1/me' || url.pathname === '/me')
+    const auth = saleAuthorize(req, meRoute)
     if (auth.error) return saleError(res, auth.error)
+
+    if (meRoute) {
+      const view = saleView(auth.entry)
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache' })
+      res.end(JSON.stringify({
+        object: 'account',
+        key: view.prefix + '…',
+        label: view.label,
+        credits: view.credits,
+        rpm: view.rpm,
+        requests: view.requests,
+        prompt_tokens: view.promptTokens,
+        completion_tokens: view.completionTokens,
+        last_cost: view.lastCost,
+        models: view.models,
+        pricing: salePrice(auth.state),
+      }))
+      return
+    }
 
     if (req.method === 'GET' && (url.pathname === '/v1/models' || url.pathname === '/models')) {
       const live = auth.state.models.filter((m) => running.has(m.id) && saleAllowed(auth.entry, m))
