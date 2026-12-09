@@ -151,6 +151,7 @@ window.__ModuleLoader__.load({
         'market.readingFiles': '正在读取文件…',
         'market.noGguf': '这个仓库里没有 .gguf 文件',
         'market.builtin': '内置目录（离线可选）',
+        'market.tooBig': '这个文件约 {size}，本机可用预算只有 {budget}，多半加载不起来（仍可下载，留给别的机器）',
         'catalog.tag.fast': '最快，用于验证链路',
         'catalog.tag.general': '通用小模型',
         'catalog.tag.starter': '推荐起步',
@@ -507,6 +508,7 @@ window.__ModuleLoader__.load({
         'market.readingFiles': 'Reading files…',
         'market.noGguf': 'This repo has no .gguf files',
         'market.builtin': 'Built-in catalog (works offline)',
+        'market.tooBig': 'This file is {size} but this machine can hold about {budget}; it will most likely fail to load (download anyway to run it elsewhere)',
         'catalog.tag.fast': 'Fastest — good for checking the setup',
         'catalog.tag.general': 'Small all-rounder',
         'catalog.tag.starter': 'Recommended starting point',
@@ -808,7 +810,23 @@ window.__ModuleLoader__.load({
       return `${(bytes / 1024 ** 2).toFixed(0)} MB`
     }
 
-    /** Compact count for download/like totals: 1200 -> 1.2k, 335240 -> 335k. */
+    // A model needs room for weights plus the KV cache; we only know the weight
+// size here, so 94% is the line where 'probably will not load' starts.
+const tooBigFor = (bytes, budgetMiB) => {
+  const total = Number(bytes)
+  const budget = Number(budgetMiB)
+  if (!Number.isFinite(total) || total <= 0) return false
+  if (!Number.isFinite(budget) || budget <= 0) return false
+  return total > budget * 1024 ** 2 * 0.94
+}
+
+const budgetText = (mib) => {
+  const value = Number(mib)
+  if (!Number.isFinite(value) || value <= 0) return '-'
+  return value >= 1024 ? (value / 1024).toFixed(1) + ' GB' : Math.round(value) + ' MB'
+}
+
+/** Compact count for download/like totals: 1200 -> 1.2k, 335240 -> 335k. */
     const compactCount = (value) => {
       const n = Number(value)
       if (!Number.isFinite(n) || n <= 0) return '0'
@@ -2076,12 +2094,13 @@ window.__ModuleLoader__.load({
      * itself needs a live fetch to leave its loading state.
      */
     function MarketRow(props) {
-      const { entry, busy, rate, onDownload, onCancel, onRetry } = props
+      const { entry, busy, rate, onDownload, onCancel, onRetry, budgetMiB } = props
       const progress = entry.progress
       const state = progress?.state
       const total = progress?.total || entry.bytes
       const received = progress?.received ?? 0
       const percent = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 0
+      const tooBig = tooBigFor(total, budgetMiB)
 
       let action
       if (state === 'running') {
@@ -2113,6 +2132,10 @@ window.__ModuleLoader__.load({
           ),
           action,
         ),
+        tooBig
+          ? h('div', { style: { ...css.mono, marginTop: '6px', color: 'var(--dsw-alias-label-warning, #d97706)' } },
+              t('market.tooBig', '这个文件约 {size}，本机可用预算只有 {budget}，多半加载不起来（仍可下载，留给别的机器）', { size: sizeText(total) ?? '—', budget: budgetText(budgetMiB) }))
+          : null,
         state === 'running'
           ? h('div', null,
               h('div', { style: css.track }, h('div', { style: { ...css.fill, width: percent + '%' } })),
@@ -2165,6 +2188,10 @@ window.__ModuleLoader__.load({
       const [notice, setNotice] = React.useState(null)
       // alias -> { at, bytes }: the rate needs a previous sample, not a clock.
       const samples = React.useRef(new Map())
+      // What this machine can actually hold, so the market can warn before a
+      // 20 GB download lands on a 12 GB card. The status op reports the same
+      // budget the recommender uses.
+      const [budgetMiB, setBudgetMiB] = React.useState(0)
 
       const refresh = React.useCallback(() => {
         void call({ op: 'catalog' }).then((r) => {
@@ -2175,6 +2202,12 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         refresh()
       }, [refresh])
+
+      React.useEffect(() => {
+        void call({ op: 'status' }).then((r) => {
+          if (r.ok) setBudgetMiB(Number(r.hardware?.vramMiB ?? 0))
+        })
+      }, [])
 
       const entries = view?.entries ?? []
       const jobs = view?.jobs ?? []
@@ -2435,6 +2468,7 @@ window.__ModuleLoader__.load({
             onDownload: download,
             onCancel: cancel,
             onRetry: download,
+            budgetMiB,
           }),
         ),
         noticeBar,

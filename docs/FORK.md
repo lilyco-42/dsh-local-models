@@ -628,3 +628,10 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 「现在发一份」是 `saleDigestNow`，强制发送但会把**今天**记为已发——免得手动看完之后到点又来一条。
 - CLI 同款：`--digest 09:30` 存时间、`--digest-now` 立刻发（失败退出码 2），脚本类卖家不需要面板。
 - 单测 `test/digest.test.mjs` 5 条（未到点不发、到点发、当天只发一次、昨日已发今天到点再发、`25:00`/`9`/`0900` 一律不认）；工作区 `digest-e2e.mjs` 用真 HTTP 接收端验证载荷 `{event:'shop.digest',day,text}`。
+### 市场里的「装得下吗」：在下载 20 GB 之前先说清楚
+
+- 面板的 `status` 本来就返回硬件预算（`hardware.vramMiB`，推荐引擎用的同一份），市场标签拿它跟自己挂载时读一次，不必每行再问一次宿主。
+- `tooBigFor(bytes, budgetMiB)` 的阈值是 **94%**：权重之外还要放 KV 缓存和计算缓冲，文件已经占满预算的模型几乎一定起不来。
+- 只做提示，不禁用按钮：给另一台机器下载、先囤着以后再跑，都是合理需求。
+- 零预算（探测不到显卡/内存）时不提示——「不知道」不能写成「装不下」。
+- ui-market.mjs 的假 `status` 给 8192 MiB 预算，于是 18.4 GB 的条目命中、2.3 GB 的条目不命中，断言 `MARKET_WARNS_TOO_BIG` 与 `MARKET_NO_FALSE_WARNING`（页面上只出现一次警告）。
