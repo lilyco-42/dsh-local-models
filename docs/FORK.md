@@ -610,4 +610,12 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - **`--start` 必须能吃目录别名**。下载完的 id 是 `m_<uuid>`，让用户去 `models.json` 里抄一个 uuid 是纯自找的步骤；别名 → 文件名 → `models.path` 结尾匹配，三段就能翻译。
 - **等待作业要有终止条件**。运行时的状态机是 `state` 字段（`done`/`failed`/`cancelled`），下载看 `catalog[alias].downloaded`；只看 `progress` 永远等不到结束。
 - **真要抓类型**：`resolveRuntimeAsset` 曾经把「名字数组」和「资产对象」混着用——`pickRuntimeAsset` 收的是字符串，紧接着又读 `hit.name` / `hit.browser_download_url`，于是 URL 变成 `.../undefined`，GitHub 回 403，面板只显示「下载失败：HTTP 403」。API 能通时才复现，API 被限流走表回退时反而是好的，所以第一版 e2e 全绿。现在拆出 `pickRuntimeAssetInfo(assets, pattern)` 并单测三条。
-- **回退路径也要有测试**：`runtimeAssetName()`（表）与 API 是两条路，e2e 只覆盖了后者一次，前者靠单测守。
+- **回退路径也要有测试**：`runtimeAssetName()`（表）与 API 是两条路，e2e 只覆盖了后者一次，前者靠单测守。### 开店清单：把「下一步做什么」写进界面
+
+- 全新安装的面板是一堵输入框：运行时没装、模型没加、售卖端口关着，用户不知道第一件事该点哪里。
+- `saleReadiness(view)`（模块级导出）把 7 项检查算成 `{ steps[{key, done}], done, total }`：runtime / model / running / selling / publicUrl / keys / entry。
+- 判断材料来自 `saleState()` 已有的字段，外加 `view.serverExeFound = Boolean(resolveServerExe(cfg, storeDir))`——客户端不重复推断，宿主说了算，界面不会和现实打架。
+- `entry` 一项把「试用」和「购买」并成「有自助入口」：只开售卖却既不开放试用也不开购买，等于挂着价目表的关门店。
+- 面板在 `readiness.done < total` 时逐行渲染 `✓`（灰）与 `✗ · 下一步`（琥珀色），全绿时收成一行「开店清单：全部就绪（7 项）」。
+- i18n 16 键（7 个标签 + 7 条提示 + 标题/全绿），中英双语；`test/locale.test.mjs` 的两条守门断言保证不漏。
+- 单测 `test/sale-readiness.test.mjs` 4 条（空状态 7 项全开、满配全绿、停着的模型与裸域名不算完成、试用单独也能算入口）；jsdom `ui-sale.mjs` 断言 `SHOWS_READY`，`ui-locale.mjs` 断言英文 `Setup 5/7` 与两条提示。
