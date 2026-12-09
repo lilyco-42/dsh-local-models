@@ -484,3 +484,12 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - `saleQueueFull(inflight, limit)` 是纯函数并导出：`limit <= 0` 一律视为不限，非数字同样。0 是「不限」而不是「零并发」——默认值必须是「不拦」，否则升级插件后所有人都被挡住。
 - 判定顺序是「鉴权 → 额度/余额 → 队列」：一个余额为零的客户应该看到 402，而不是排队的 503，否则他会以为是服务满了而不是自己没充钱。
 - `/v1/me` 与面板都暴露 `queue_max` / `queue_live`，客户能看到自己在排什么队。
+### 跨域：默认关，开了只给点名的站点
+
+- 原来的售卖端口对所有站点回 `access-control-allow-origin: *`。端口一挂到公网，任何网页都能拿着「泄漏出去的一把密钥」在访客浏览器里扣钱；`*` 还让浏览器读不到计费头（`expose-headers` 没设），客户连「这次花了多少」都拿不到。
+- 现在默认空清单 = 不做跨域：请求照常处理，但浏览器不会把响应交给页面。卖家点名来源后按请求的 `Origin` 原样回显，并加 `vary: origin`（CDN/反代缓存才不会把一个来源的响应发给另一个）。
+- `*.example.com` 同时匹配 `example.com` 本身：买了一个域的人不该为主域再写一条。规则是后缀匹配（`host.endsWith('.example.com')` 或 `host === 'example.com'`），所以 `example.com.evil.net` 不会命中。
+- 端口不同就是不同来源：`https://app.example.com` 匹配不到 `https://app.example.com:8443`，这是浏览器语义，不做放宽。
+- 预检 `OPTIONS` 在鉴权之前处理：浏览器不会在预检里带 `Authorization`，放后面必然 401，跨域就永远调不通。没带 `Origin` 的 `OPTIONS` 仍回 204（健康检查工具会这么打）。
+- 不在清单里的来源，预检报 `403 cors_origin` 并说明是哪个来源——让客户知道该找卖家加白，而不是怀疑密钥。
+- `expose-headers` 显式列出计费与限速头：不写的话浏览器只暴露 6 个简单响应头，客户在 JS 里读不到自己花了多少。

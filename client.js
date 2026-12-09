@@ -1781,7 +1781,8 @@ window.__ModuleLoader__.load({
       const [report, setReport] = React.useState(null)
       // Who needs a message today: money gone, deadline passing, or silence.
       const [follow, setFollow] = React.useState([])
-      const [queueText, setQueueText] = React.useState('')
+      const [corsText, setCorsText] = React.useState('')
+const [queueText, setQueueText] = React.useState('')
       const [buyNote, setBuyNote] = React.useState('')
       const [plansText, setPlansText] = React.useState('')
       const [orders, setOrders] = React.useState([])
@@ -1970,6 +1971,15 @@ window.__ModuleLoader__.load({
           if (!r.ok) return setNotice(r.error ?? '设置失败')
           setSale(r.sale)
           setNotice(`同时在途上限：${r.sale.queue.max || '不限'}`)
+        })
+      }
+      // Cross-site access is opt-in: a public port answering '*' to every site
+      // lets any page spend a key that leaks.
+      const saveCors = () => {
+        void call({ op: 'saleCorsSet', origins: corsText }).then((r) => {
+          if (!r.ok) return setNotice(r.error ?? '设置失败')
+          setSale(r.sale)
+          setNotice('跨域来源：' + (r.sale.cors || '不允许浏览器直接调用'))
         })
       }
       const toggleAutoStart = () => {
@@ -2292,7 +2302,20 @@ window.__ModuleLoader__.load({
             style: { ...css.tierInput, width: '100px', height: '32px' },
           }),
           h('button', { style: css.btn(false), disabled: busy, onClick: saveQueue }, '保存上限'),
-        ),        h('div', { style: { ...css.mono, marginBottom: '6px' } },
+        ),
+        h('div', { style: { ...css.mono, marginBottom: '6px' } },
+          '跨域：' + (sale?.cors || '关闭') + ' · 浏览器直连时用，多个来源用逗号分隔，例如 https://app.example.com 或 *.example.com',
+        ),
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px', alignItems: 'center' } },
+          h('input', {
+            value: corsText,
+            onChange: (event) => setCorsText(event.target.value),
+            placeholder: 'https://app.example.com,*.example.com（空 = 不允许）',
+            style: { ...css.tierInput, width: '320px', height: '32px' },
+          }),
+          h('button', { style: css.btn(false), disabled: busy, onClick: saveCors }, '保存跨域'),
+        ),
+        h('div', { style: { ...css.mono, marginBottom: '6px' } },
           `试用：${sale?.trial?.enabled ? '开放' : '关闭'} · 已发 ${sale?.trial?.issued ?? 0} 把 · 每把送 ${sale?.trial?.credits ?? 0.5} 积分（日上限 ${sale?.trial?.dailyQuota ?? 0.1} · ${sale?.trial?.rpm ?? 5} 次/分）`,
         ),
         h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px', alignItems: 'center', flexWrap: 'wrap' } },
