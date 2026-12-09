@@ -1074,7 +1074,7 @@ async function findFreePort(start, taken = null) {
  * model is usable. Only `GET /health` returning 200 means requests can be
  * served.
  */
-async function waitReady(port, timeoutMs) {
+async function waitReady(port, timeoutMs, isDead = null) {
   const deadline = Date.now() + timeoutMs
   const probe = () => new Promise((resolve) => {
     const req = httpGet(`http://127.0.0.1:${port}/health`, (res) => {
@@ -1086,6 +1086,9 @@ async function waitReady(port, timeoutMs) {
   })
 
   while (Date.now() < deadline) {
+    // A child that exited on its own command line will never answer, so the
+    // caller must not sit here for the full startup timeout on every attempt.
+    if (typeof isDead === 'function' && isDead()) return false
     if (await probe()) return true
     await new Promise((resolve) => setTimeout(resolve, 1000))
   }
@@ -1222,16 +1225,61 @@ async function detectVramMiB() {
 }
 
 /**
- * Command line of one live pid, or null when it cannot be read.
+ * Optional flags that older llama-server builds reject outright.
  *
- * Used to prove a surviving process is ours before killing it. Null is a
- * distinct answer from "not ours": without a command line there is no evidence
- * either way, so the caller must leave the process and its record intact.
+ * Every group here is a speed or formatting preference: dropping it costs
+ * something (flash attention, a smaller KV cache, the thinking switch) but the
+ * server still answers. Nothing required to serve — model, ctx-size, port —
+ * may ever appear here.
  */
+const OPTIONAL_FLAG_GROUPS = [
+  { name: '--flash-attn', flags: ['--flash-attn', '-fa'], value: true },
+  { name: '--cache-type', flags: ['--cache-type-k', '-ctk', '--cache-type-v', '-ctv'], value: true },
+  { name: '--reasoning', flags: ['--reasoning'], value: true },
+  { name: '--jinja', flags: ['--jinja'], value: false },
+]
+
+/** Remove one optional group (and its value) from a command line. */
+const removeGroup = (input, group) => {
+  const out = []
+  for (let i = 0; i < input.length; i += 1) {
+    if (group.flags.includes(String(input[i]))) {
+      if (group.value && i + 1 < input.length) i += 1
+      continue
+    }
+    out.push(input[i])
+  }
+  return out
+}
+
 /**
- * Last lines of a log file, capped by bytes: a model that has been running for
- * days leaves a log far bigger than anything worth pasting into an issue.
+ * The next command line to try after a build rejected one.
+ *
+ * llama-server names the offending flag ("unknown argument: --reasoning"), so
+ * drop exactly that group instead of walking a fixed list: a build that only
+ * lost the thinking switch should not also lose flash attention and the q4_0
+ * KV cache, which cost real speed. When the log does not name one, fall back to
+ * dropping the first optional group still present.
+ *
+ * Returns null when nothing optional is left: further attempts would be the
+ * same command line failing the same way.
  */
+export const nextAttempt = (argv, dropped = [], log = '') => {
+  const list = Array.isArray(argv) ? argv : []
+  const have = new Set(list.map((one) => String(one)))
+  const gone = new Set(Array.isArray(dropped) ? dropped : [])
+  const present = (group) => group.flags.some((flag) => have.has(flag))
+  // The log is appended across attempts, so the newest rejection is the one
+  // that matters: taking the first match would keep re-dropping the flag that
+  // failed two attempts ago.
+  const hits = [...String(log ?? '').matchAll(/unknown (?:argument|value for)[:\s]+(--?[\w-]+)/gi)]
+  const named = hits.length ? hits[hits.length - 1][1] : ''
+  const target = OPTIONAL_FLAG_GROUPS.find((group) => present(group) && group.flags.includes(named))
+    ?? OPTIONAL_FLAG_GROUPS.find((group) => present(group) && !gone.has(group.name))
+  if (!target) return null
+  return { argv: removeGroup(list, target), dropped: [...gone, target.name] }
+}
+
 /**
  * llama-server fails in a handful of recognisable ways, and its own message is
  * three screens of ggml noise. Turn the tail into one sentence a user can act on.
@@ -1259,6 +1307,10 @@ export const explainServerLog = (text) => {
   }
   return { code: '', hint: '' }
 }
+/**
+ * Last lines of a log file, capped by bytes: a model that has been running for
+ * days leaves a log far bigger than anything worth pasting into an issue.
+ */
 export async function tailLog(file, lines = 60, maxBytes = 256 * 1024) {
   let handle = null
   try {
@@ -1354,6 +1406,13 @@ export function saleModelMatch(patterns, names) {
     return haystack.some((name) => rx.test(name))
   })
 }
+/**
+ * Command line of one live pid, or null when it cannot be read.
+ *
+ * Used to prove a surviving process is ours before killing it. Null is a
+ * distinct answer from "not ours": without a command line there is no evidence
+ * either way, so the caller must leave the process and its record intact.
+ */
 async function readCmdline(pid) {
   try {
     if (process.platform === 'linux') {
@@ -2378,62 +2437,82 @@ export function apply(ctx, config = {}) {
       stdio = ['ignore', 'ignore', 'ignore']
     }
 
-    const proc = spawn(serverExe, buildArgv(model, launch, port), {
-      detached: true,
-      windowsHide: true,
-      stdio,
-    })
-    proc.unref()
-    for (const stream of streams) {
-      setTimeout(() => { try { stream.close() } catch { /* already closed */ } }, 2000)
-    }
+    // Older builds reject flags they do not know and exit before loading, which
+    // used to surface as a 3000-line log and a dead button. Drop the group the
+    // log names and try again: a stale binary still serves, and the panel says
+    // which flags had to go.
+    let argv = buildArgv(model, launch, port)
+    let dropped = []
+    let proc = null
+    let ready = false
+    let lastFailure = null
+    for (let index = 0; index < 6; index += 1) {
+      const child = spawn(serverExe, argv, {
+        detached: true,
+        windowsHide: true,
+        stdio,
+      })
+      child.unref()
+      proc = child
 
-    // Only retire the entry this child owns. A reload stops the old process and
-    // immediately records the new one under the same id, so an unguarded delete
-    // here erases the replacement and the plugin then believes nothing runs.
-    proc.once('exit', () => {
-      const current = running.get(id)
-      const owned = Boolean(current && current.proc === proc)
-      if (owned) running.delete(id)
-      // A deliberate stop, or a start that never became ready, is not a crash.
-      if (!owned || proc.dshStop) return
-      // The record outlives the process, so the panel would keep claiming a
-      // dead endpoint is live until the next start overwrites it.
-      const fresh = load()
-      const record = fresh.models.find((model) => model.id === id)
-      if (record?.runtime) {
-        delete record.runtime
-        save(fresh)
-      }
-      scheduleRestart(id)
-    })
-    running.set(id, { proc, port, model: model.id })
+      // Only retire the entry this child owns. A reload stops the old process and
+      // immediately records the new one under the same id, so an unguarded delete
+      // here erases the replacement and the plugin then believes nothing runs.
+      child.once('exit', () => {
+        const current = running.get(id)
+        const owned = Boolean(current && current.proc === child)
+        if (owned) running.delete(id)
+        // A deliberate stop, a rejected attempt, or a start that never became
+        // ready is not a crash.
+        if (!owned || child.dshStop) return
+        // The record outlives the process, so the panel would keep claiming a
+        // dead endpoint is live until the next start overwrites it.
+        const fresh = load()
+        const record = fresh.models.find((model) => model.id === id)
+        if (record?.runtime) {
+          delete record.runtime
+          save(fresh)
+        }
+        scheduleRestart(id)
+      })
+      running.set(id, { proc: child, port, model: model.id })
 
-    // Record before waiting: a crash during load must still be reclaimable.
-    // ownerPid lets a second instance (a CLI, another window) tell a live
-    // server apart from a real orphan: killing someone else's model is
-    // worse than leaving a port busy.
-    model.runtime = { pid: proc.pid, port, ownerPid: process.pid }
-    model.launch = launch
-    // "The model I last started" is what autoStart should bring back, now that
-    // the panel no longer offers a separate 设为当前 control.
-    state.currentId = model.id
-    save(state)
+      // Record before waiting: a crash during load must still be reclaimable.
+      // ownerPid lets a second instance (a CLI, another window) tell a live
+      // server apart from a real orphan: killing someone else's model is
+      // worse than leaving a port busy.
+      model.runtime = { pid: child.pid, port, ownerPid: process.pid }
+      if (dropped.length) model.runtime.dropped = dropped
+      model.launch = launch
+      // "The model I last started" is what autoStart should bring back, now that
+      // the panel no longer offers a separate 设为当前 control.
+      state.currentId = model.id
+      save(state)
 
-    const ready = await waitReady(port, cfg.startupTimeoutMs)
-    if (!ready) {
-      // Reported to the caller, not retried: a server that never loads must
-      // not be restarted by the supervisor behind the user's back.
-      proc.dshStop = true
-      killTree(proc.pid)
+      // A server that died on its own command line never reaches /health, so the
+      // wait must stop on exit instead of burning the whole startup timeout.
+      ready = await waitReady(port, cfg.startupTimeoutMs, () => child.exitCode !== null)
+      if (ready) break
+      // Reported to the caller, not retried by the supervisor: a server that
+      // never loads must not be restarted behind the user's back.
+      child.dshStop = true
+      killTree(child.pid)
       running.delete(id)
       delete model.runtime
       save(state)
-      const exited = proc.exitCode
-      // A bare "exited with code 1" sends users to a 3000-line log. Read the tail
-      // and name the failure instead.
       const tail = await tailLog(logPath, 40).catch(() => '')
       const why = explainServerLog(tail)
+      lastFailure = { exited: child.exitCode, tail, why }
+      if (why.code !== 'args') break
+      const next = nextAttempt(argv, dropped, tail)
+      if (!next) break
+      ctx.logger?.info?.(`llama-server 不认识 ${next.dropped[next.dropped.length - 1]}，去掉后重试`)
+      argv = next.argv
+      dropped = next.dropped
+    }
+
+    if (!ready) {
+      const { exited = null, tail = '', why = { hint: '', code: '' } } = lastFailure ?? {}
       return {
         ok: false,
         error: exited === null
@@ -2461,6 +2540,8 @@ export function apply(ctx, config = {}) {
       ok: true,
       port,
       pid: proc.pid,
+      // Flags the binary refused and the plugin removed to start anyway.
+      dropped,
       endpoint: `http://127.0.0.1:${port}/v1`,
       logPath,
       launch,

@@ -68,6 +68,7 @@ window.__ModuleLoader__.load({
         'card.noProvider': '无法接入模型选择器：{error}',
         'card.context': '上下文窗口',
         'card.contextHint': '（显存够约 {max}K，模型原生 {native}K）',
+        'notice.dropped': '这个 llama-server 不认识 {flags}，已去掉后启动。',
         'notice.started': '已启动并接入模型选择器（{endpoint}）。打开模型菜单即可选到它。',
         'notice.startedNoRegister': '已启动（{endpoint}），但自动接入失败：{error}。可在设置里手动添加这个地址。',
         'notice.savedRestart': '已保存，重启模型后生效',
@@ -395,6 +396,7 @@ window.__ModuleLoader__.load({
         'card.noProvider': 'Not linked to the model picker: {error}',
         'card.context': 'Context window',
         'card.contextHint': '(fits about {max}K, model native {native}K)',
+        'notice.dropped': 'This llama-server rejected {flags}; it was dropped so the model could start.',
         'notice.started': 'Started and linked to the model picker ({endpoint}). Open the model menu to pick it.',
         'notice.startedNoRegister': 'Started ({endpoint}) but linking failed: {error}. Add that address in settings by hand.',
         'notice.savedRestart': 'Saved; takes effect after restarting the model',
@@ -1282,12 +1284,15 @@ window.__ModuleLoader__.load({
             setNotice({ kind: 'error', text: why ? r.error + ' —— ' + why : r.error })
             return
           }
-          setNotice({
-            kind: 'info',
-            text: r.registered
-              ? t('notice.started', '已启动并接入模型选择器（{endpoint}）。打开模型菜单即可选到它。', { endpoint: r.endpoint })
-              : t('notice.startedNoRegister', '已启动（{endpoint}），但自动接入失败：{error}。可在设置里手动添加这个地址。', { endpoint: r.endpoint, error: r.registerError }),
-          })
+          const base = r.registered
+            ? t('notice.started', '已启动并接入模型选择器（{endpoint}）。打开模型菜单即可选到它。', { endpoint: r.endpoint })
+            : t('notice.startedNoRegister', '已启动（{endpoint}），但自动接入失败：{error}。可在设置里手动添加这个地址。', { endpoint: r.endpoint, error: r.registerError })
+          // A build that rejected a flag still runs, but the user must know the
+          // speed or the thinking switch they asked for is not in effect.
+          const dropped = Array.isArray(r.dropped) && r.dropped.length
+            ? ' ' + t('notice.dropped', '这个 llama-server 不认识 {flags}，已去掉后启动。', { flags: r.dropped.join(' / ') })
+            : ''
+          setNotice({ kind: dropped ? 'warn' : 'info', text: base + dropped })
           refresh()
         })
       }
@@ -1431,7 +1436,9 @@ window.__ModuleLoader__.load({
               border: '1px solid var(--dsw-alias-border-secondary, rgba(128,128,128,.3))',
               color: notice.kind === 'error'
                 ? 'var(--dsw-alias-label-error, #dc2626)'
-                : 'var(--dsw-alias-label-caption)',
+                : notice.kind === 'warn'
+                  ? 'var(--dsw-alias-label-warning, #d97706)'
+                  : 'var(--dsw-alias-label-caption)',
               fontSize: '13px',
               wordBreak: 'break-all',
             },
@@ -2215,7 +2222,9 @@ window.__ModuleLoader__.load({
               fontSize: '13px',
               color: notice.kind === 'error'
                 ? 'var(--dsw-alias-label-error, #dc2626)'
-                : 'var(--dsw-alias-label-caption)',
+                : notice.kind === 'warn'
+                  ? 'var(--dsw-alias-label-warning, #d97706)'
+                  : 'var(--dsw-alias-label-caption)',
             },
           }, notice.text)
         : null

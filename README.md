@@ -543,6 +543,18 @@ curl -si http://127.0.0.1:8890/v1/chat/completions -H 'Authorization: Bearer sk-
   config:
     salePort: 8890
 ```
+## 旧版 llama-server：自动去掉不认识的参数
+
+插件给 llama-server 的参数里有几项是「有更好、没有也能跑」的：`--flash-attn`、`--cache-type-k/-v q4_0`、`--reasoning off`、`--jinja`。旧构建遇到不认识的就打一行 `error: unknown argument` 然后退出，面板上只剩一个不会动的按钮。
+
+现在启动会自动降级：
+
+- 从日志里读出被拒的那个参数（`unknown argument: --reasoning`），**只去掉它那一组**，再起一次，最多 6 次
+- 只丢思考开关的构建不会连 flash attention 和 q4_0 缓存一起丢（后两个是实测 20%~40% 的速度差）
+- 启动成功后面板提示「这个 llama-server 不认识 --reasoning，已去掉后启动」，`status` 的 `running[].dropped` 与 `/local-models/api` 的 `start` 返回值也带 `dropped`
+- 模型、上下文、端口这些必需参数永远不在可丢名单里，日志没报参数问题时不做任何重试
+
+比升级二进制更省事，也比让用户去读三千行 ggml 日志更靠谱。想让所有参数都生效，仍然推荐面板里的「下载运行时」装内置的 b13070。
 ## 推荐参数是怎么算的
 
 不是查表，是按你的显卡和文件实际声明的结构算出来的：
