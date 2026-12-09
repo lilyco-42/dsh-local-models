@@ -73,3 +73,26 @@ test('without a locale service the panel keeps its Chinese label', () => {
   assert.deepEqual(bare.labels, ['本地模型'])
   assert.equal(bare.module.inject.includes('locale'), true)
 })
+
+test('every t(key) used in client.js exists in both dictionaries', () => {
+  const { dictionaries } = load('en')
+  const used = new Set()
+  const pattern = /\bt\(\s*'([a-z][\w.]*)'/g
+  let hit
+  while ((hit = pattern.exec(code)) !== null) used.add(hit[1])
+  assert.ok(used.size > 20, 'expected t() to be used widely, saw ' + used.size)
+  for (const key of used) {
+    assert.ok(key in dictionaries['local-models'].zh, 'zh is missing ' + key)
+    assert.ok(key in dictionaries['local-models'].en, 'en is missing ' + key)
+  }
+})
+
+test('a translation keeps the placeholders of its Chinese source', () => {
+  const { dictionaries } = load('en')
+  const zh = dictionaries['local-models'].zh
+  const en = dictionaries['local-models'].en
+  const names = (text) => (String(text).match(/\{(\w+)\}/g) || []).sort().join(',')
+  for (const key of Object.keys(zh)) {
+    assert.equal(names(en[key]), names(zh[key]), key + ' lost a placeholder')
+  }
+})
