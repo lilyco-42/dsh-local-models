@@ -1788,6 +1788,9 @@ const [queueText, setQueueText] = React.useState('')
       const [orders, setOrders] = React.useState([])
       // One paragraph for the morning: today's numbers and who is waiting.
       const [brief, setBrief] = React.useState(null)
+      // Last minute, one bucket per second: a burst and a trickle look different
+      // here long before they look different in the ledger.
+      const [traffic, setTraffic] = React.useState(null)
 
       const refresh = React.useCallback(() => {
         void call({ op: 'sale' }).then((r) => {
@@ -1808,6 +1811,22 @@ const [queueText, setQueueText] = React.useState('')
         void call({ op: 'saleOrders' }).then((r) => {
           if (r.ok) setOrders(r.orders ?? [])
         })
+      }, [])
+
+      // One second is short enough to watch, long enough not to flood the host.
+      React.useEffect(() => {
+        let alive = true
+        const tick = () => {
+          void call({ op: 'saleLive', seconds: 60 }).then((r) => {
+            if (alive && r.ok) setTraffic(r)
+          })
+        }
+        tick()
+        const timer = setInterval(tick, 1000)
+        return () => {
+          alive = false
+          clearInterval(timer)
+        }
       }, [])
 
       React.useEffect(() => {
@@ -2488,6 +2507,12 @@ const [queueText, setQueueText] = React.useState('')
                   : null,
               )),
             )
+          : null,
+        traffic && traffic.series
+          ? h('div', { style: { ...css.mono, marginTop: '10px' } }, [
+              '最近 60 秒 · 峰值 ', String(traffic.peak ?? 0), ' 次/秒 · 在途 ', String(traffic.inflight ?? 0), ' ← ',
+              sparkline((traffic.series ?? []).map((one) => one.calls)),
+            ].join(''))
           : null,
         ledger.length
           ? h('div', { style: { marginTop: '14px' } },
