@@ -412,3 +412,10 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 修法：`mergeModelRepairs(fresh, computed)`（已导出）只把「算出来的 port / launch」合并进**当前**文件，其余字段原样保留；`reclaimOrphans` 先记下要清 `runtime` 的模型 id，最后重新 `load()` 再删。
 - 判断标准很简单：任何跨越 `await` 的写操作，写回前必须重新读盘；快照只用来算，不用来覆盖。
 - 单测 `test/merge-repairs.test.mjs` 4 条钉住：新增字段保留、缺端口补上、已有端口不被旧值覆盖、期间删掉的模型不会被复活。
+### 备份的另一半：把钥匙还回去
+
+- 只有导出没有导入的备份是一张照片：出了事能看不能救。`saleRestore { json }` 让卖家把那份 JSON 贴回去，`saleKeys` 立刻复活，客户手里的 `sk-…` 不用重新发——恢复的是 sha256 哈希，明文从没进过备份。
+- `mergeRestoredKeys(current, backup)`（已导出，纯函数）：同哈希以**当前文件**为准，因为余额、次数、花费在导出之后又变了；缺字段（`rpm`/`models`/`credits`）补成 `0`/`[]`/`null`，不是 `undefined`——否则下一次比较会踩 `models.includes`。
+- 只恢复该恢复的：密钥、收款记录（按 `at|keyId|credits|balance` 去重）、价格、试用配置。**不动** `models`（在跑的运行时状态会被覆盖）、**不动** `saleTrials`（领过试用的人不该因为恢复而再领一次）。
+- 导入前校验：不是 JSON、没有 `keys` 数组、`keys` 超过 5000 条、条目没有合法 64 位十六进制哈希——四种都直接拒绝，而不是「尽力而为地导入一半」。
+- 面板「导入备份」是 textarea 粘贴而不是文件选择：面板拿不到本机文件，而且粘进来先看一眼再点导入，比点错一个按钮安全。

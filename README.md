@@ -410,6 +410,8 @@ curl -s http://127.0.0.1:8890/v1/statement -H 'Authorization: Bearer sk-…'   #
 
 备份：面板「售卖 → 备份全部数据」下载一个 JSON，包含密钥（sha256 哈希、不含明文）、余额、收款记录、价格、试用设置和全部流水。换机器时它是唯一能带走的东西，也是最省事的账本留档。
 
+恢复：面板「售卖 → 导入备份」把那份 JSON 贴回去——只补密钥、收款记录、价格与试用设置，模型和流水不动；已存在的密钥保留当前余额（文件比备份新），同哈希不会重复添加，重复导入是安全的。客户拿到的那把密钥在恢复后立刻又能用，因为恢复的是哈希，明文从来没进过备份。
+
 ```bash
 curl -si http://127.0.0.1:8890/v1/chat/completions -H 'Authorization: Bearer sk-…' \
   -H 'content-type: application/json' -d '{"model":"local/m_x","messages":[{"role":"user","content":"hi"}]}' \
