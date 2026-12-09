@@ -1733,6 +1733,22 @@ window.__ModuleLoader__.load({
       const keys = sale?.keys ?? []
       const tokenText = (entry) => `${entry.requests} 次 · ${entry.promptTokens + entry.completionTokens} tokens`
       const money = (value) => (value == null ? '不限' : Number(value).toFixed(6))
+      const exportCsv = () => {
+        void call({ op: 'saleExport' }).then((r) => {
+          if (!r.ok) return setNotice(r.error ?? '导出失败')
+          const blob = new Blob([r.csv], { type: 'text/csv;charset=utf-8' })
+          const href = URL.createObjectURL(blob)
+          const link = document.createElement('a')
+          link.href = href
+          link.download = r.filename
+          document.body.appendChild(link)
+          link.click()
+          document.body.removeChild(link)
+          URL.revokeObjectURL(href)
+          setNotice(`已导出 ${r.rows} 行`)
+        })
+      }
+
       const reportText = !report
         ? ''
         : [
@@ -1776,6 +1792,9 @@ window.__ModuleLoader__.load({
         ),
         notice ? h('div', { style: { color: 'var(--dsw-alias-label-error, #dc2626)', marginBottom: '10px' } }, String(notice)) : null,
         report ? h('div', { style: { ...css.mono, marginBottom: '12px' } }, reportText) : null,
+        h('div', { style: { marginBottom: '10px' } },
+          h('button', { style: css.btn(false), disabled: !ledger.length, onClick: exportCsv }, '导出流水 CSV'),
+        ),
         sale?.enabled
           ? h('div', { style: { ...css.mono, marginBottom: '14px' } },
               '给客户的地址：',

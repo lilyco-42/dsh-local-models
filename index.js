@@ -3260,6 +3260,29 @@ export function apply(ctx, config = {}) {
         }
       }
 
+      // Finance wants a file, not a screenshot: the ledger as CSV.
+      case 'saleExport': {
+        const file = saleLedgerPath()
+        const columns = ['at', 'label', 'prefix', 'model', 'promptTokens', 'completionTokens', 'credits', 'balance', 'stream']
+        const quote = (value) => {
+          const text = value == null ? '' : String(value)
+          return /[",\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text
+        }
+        const rows = []
+        if (existsSync(file)) {
+          for (const line of readFileSync(file, 'utf8').split('\n')) {
+            if (!line) continue
+            try {
+              rows.push(JSON.parse(line))
+            } catch {
+              /* skip a torn line */
+            }
+          }
+        }
+        const csv = [columns.join(','), ...rows.map((row) => columns.map((name) => quote(row[name])).join(','))].join('\n')
+        return { ok: true, rows: rows.length, csv, filename: `sale-ledger-${new Date().toISOString().slice(0, 10)}.csv` }
+      }
+
       // Global price for keys that carry no override.
       case 'salePricing': {
         const state = load()
