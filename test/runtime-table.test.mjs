@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 const repo = new URL('..', import.meta.url).pathname
-const { runtimeAssetName, runtimeAssetPattern } = await import('file://' + repo + '/index.js')
+const { pickRuntimeAsset, runtimeAssetName, runtimeAssetPattern } = await import('file://' + repo + '/index.js')
 
 const BUILD = 'b13070'
 
@@ -44,6 +44,33 @@ test('patterns match the real release asset names', () => {
   assert.deepEqual(hits('linux', 'x64', 'cpu'), ['llama-b13070-bin-ubuntu-x64.tar.gz'])
   assert.deepEqual(hits('darwin', 'arm64', 'metal'), ['llama-b13070-bin-macos-arm64.tar.gz'])
   assert.deepEqual(hits('win32', 'x64', 'vulkan'), ['llama-b13070-bin-win-vulkan-x64.zip'])
+})
+
+// The real b13070 release ships both `cudart-…` and `llama-…` for CUDA, and
+// sorting alphabetically prefers the runtime-only bundle.
+const RELEASE = [
+  'cudart-llama-b13070-bin-ubuntu-cuda-12.8-x64.tar.gz',
+  'llama-b13070-bin-ubuntu-cuda-12.4-x64.tar.gz',
+  'llama-b13070-bin-ubuntu-cuda-12.8-x64.tar.gz',
+  'llama-b13070-bin-ubuntu-vulkan-x64.tar.gz',
+  'llama-b13070-bin-ubuntu-x64.tar.gz',
+  'llama-b13070-bin-win-cuda-12.4-x64.zip',
+  'cudart-llama-bin-win-cuda-12.4-x64.zip',
+]
+
+test('the CUDA cudart bundle is never picked as the runtime', () => {
+  const linux = pickRuntimeAsset(RELEASE, runtimeAssetPattern('linux', 'x64', 'cuda'))
+  assert.deepEqual(linux, [
+    'llama-b13070-bin-ubuntu-cuda-12.4-x64.tar.gz',
+    'llama-b13070-bin-ubuntu-cuda-12.8-x64.tar.gz',
+  ])
+  const win = pickRuntimeAsset(RELEASE, runtimeAssetPattern('win32', 'x64', 'cuda'))
+  assert.deepEqual(win, ['llama-b13070-bin-win-cuda-12.4-x64.zip'])
+})
+
+test('a name that only matches cudart leaves nothing to pick', () => {
+  const only = ['cudart-llama-b13070-bin-ubuntu-cuda-12.8-x64.tar.gz']
+  assert.deepEqual(pickRuntimeAsset(only, runtimeAssetPattern('linux', 'x64', 'cuda')), [])
 })
 
 test('unsupported platform is a null pattern, not a crash', () => {

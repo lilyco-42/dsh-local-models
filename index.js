@@ -27,7 +27,7 @@ const execFileAsync = promisify(execFile)
 
 // Exported for tests: the release table is a pure function, and the only way to
 // check every platform without owning every platform is to call it directly.
-export { runtimeAssetName, runtimeAssetPattern }
+export { RUNTIME_BUILD, runtimeAssetName, runtimeAssetPattern }
 
 /**
  * Credits for one call. Kept free of state so the price rule can be tested
@@ -339,6 +339,20 @@ function runtimeUrls(build, name) {
  * those embed the toolchain version; a table entry is used only when the API
  * cannot be reached and the name is deterministic.
  */
+/**
+ * The CUDA build ships a separate `cudart-…` bundle that matches the same
+ * pattern but carries only the runtime DLLs. Sorting alphabetically picks it
+ * ("cudart-" < "llama-"), the download looks fine, and then there is no
+ * llama-server inside the archive at all.
+ */
+export function pickRuntimeAsset(names, pattern) {
+  const rank = (name) => (name.startsWith('llama-') ? 0 : 1)
+  return names
+    .filter((name) => pattern.test(name))
+    .filter((name) => !/(^|[-/])cudart-/.test(name))
+    .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
+}
+
 async function resolveRuntimeAsset(build, platform, arch, backend) {
   const pattern = runtimeAssetPattern(platform, arch, backend)
   let lastError = '运行平台不受支持'
@@ -352,7 +366,7 @@ async function resolveRuntimeAsset(build, platform, arch, backend) {
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         const release = await res.json()
         const assets = Array.isArray(release.assets) ? release.assets : []
-        const hit = assets.filter((item) => pattern.test(String(item.name))).sort((a, b) => String(a.name).localeCompare(String(b.name)))[0]
+        const hit = pickRuntimeAsset(assets.map((item) => String(item.name)), pattern)[0]
         if (hit) return { name: String(hit.name), url: String(hit.browser_download_url ?? '') }
         lastError = `构建 ${build} 里没有匹配 ${pattern} 的资产`
       } catch (error) {
