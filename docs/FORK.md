@@ -299,3 +299,12 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 面板「最近调用」是 `saleLedger` op 的 `limit: 20`，5 秒轮询刷新，按 `keyId` 过滤可以看单个客户的账。
 - 实测（真 1.7B，plugin 自己起的 llama-server）：两次调用 `credits=0.001055/0.001037`，`balance` 4.998945→4.997908，`requests` 2、`promptTokens` 54、`completionTokens` 335，与流水逐条对得上；余额扣到负后 402。
 - `GET /v1/me` 是客户自助查账：`saleAuthorize(req, soft=true)` 跳过 rpm 与余额判定，只验密钥。反过来的话，余额一耗尽客户就被 402 挡住，连「我还欠多少」都问不出来——账单接口不参与计费链路的风控。
+
+### 流水轮转与对账单：账本不能无限长
+
+- `writeLedger` 每次追加前调 `rotateLedger()`：`sale-ledger.jsonl` 超过 8 MB（`LEDGER_ROTATE_BYTES`）就改名成 `sale-ledger-YYYYMMDD-HHMMSS.jsonl`，只保留最近 12 个（`ledgerSegmentsToDelete` 是纯函数，单测直接喂 15 个文件名断言删前 3 个）。
+- 读侧统一走 `saleLedgerRows(maxBytes = 8 MB)`：从最新文件往旧读，读到字节预算为止，按 `at` 排序后返回。`saleLedger` / `saleReport` / `saleExport` / `saleStatement` 全部改用它——以前三处各自 `readFileSync` 整文件，轮转后就会只看到当前段。
+- 读侧有预算的理由：面板每 5 秒拉一次日报，若每次把 96 MB 段全读进来，卖家的浏览器会被自己的账本拖死。
+- `saleStatement {id}` 返回 Markdown 对账单：余额、累计充值（笔数）、累计消耗（次数 + tokens）、首末调用时间、周期/日额度、最近 20 笔收款、最近 10 次调用。消耗是拿流水现算的，不是另存计数器——两个地方各记一份必然漂移。
+- 对账单里的时间戳直接 `slice(0,19).replace('T',' ')`，不做时区转换：账本里存的是 UTC ISO，卖家看得懂，转换成「本地」反而在跨时区客户那里更难核对。
+- 陷阱：`rotateLedger` 必须自己 try/catch 整个块——文件被别的进程占住（Windows）或磁盘满时，轮转失败不能让那笔已经收钱的调用丢掉流水。

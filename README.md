@@ -343,6 +343,16 @@ curl -s http://127.0.0.1:8890/v1/me -H 'Authorization: Bearer sk-…'
 
 流水按行追加，不重写整个文件：`sale-ledger.jsonl` 每行一条 `{at, keyId, label, model, promptTokens, completionTokens, credits, balance, stream}`，客户拿它对自己的账，你拿它对总额。计数被限速或进程被杀也不会丢这笔账——记账永远先写盘，再返回响应。流式调用同样计费，只是把结算放在流的末尾——那时响应头已经发出去了，所以流式请求拿不到 `x-sale-credits`，需要用 `/v1/models` 或面板看累计值。
 
+写满 8 MB 就轮转成 `sale-ledger-20261209-120248.jsonl`（按时间命名，保留最近 12 个），面板的流水、日报、CSV 导出会自动跨段读，不需要你手工拼接。不轮转的话，一天几万次调用就能把这个文件堆到几百 MB，每次刷新面板都要整读一遍。
+
+给客户对账用「对账单」，不用手工加数字：
+
+```
+面板 → 售卖 → 密钥行上的「对账单」
+```
+
+它把这个密钥的累计充值、累计消耗、调用次数、tokens、首次/最近调用时间、未用完的周期额度与日额度，加上最近 20 笔收款和最近 10 次调用，拼成一段 Markdown。累计消耗是按流水现算的，和余额扣减同源，客户自己加一遍也对得上。
+
 ```bash
 curl -si http://127.0.0.1:8890/v1/chat/completions -H 'Authorization: Bearer sk-…' \
   -H 'content-type: application/json' -d '{"model":"local/m_x","messages":[{"role":"user","content":"hi"}]}' \

@@ -1654,6 +1654,8 @@ window.__ModuleLoader__.load({
       const [quota, setQuota] = React.useState('')
       const [daily, setDaily] = React.useState('')
       const [invite, setInvite] = React.useState(null)
+      // A statement is a file the seller hands over, not a screen they read.
+      const [statement, setStatement] = React.useState(null)
       const [publicUrl, setPublicUrl] = React.useState('')
       const [fresh, setFresh] = React.useState(null)
       const [topupNote, setTopupNote] = React.useState('')
@@ -1881,6 +1883,15 @@ window.__ModuleLoader__.load({
           ].join('')),
         ),
         h('button', { style: css.btn(false), onClick: () => setInvite({ key: entry.prefix + '…', label: entry.label }) }, '说明'),
+        h('button', {
+          style: css.btn(false),
+          onClick: () => {
+            void call({ op: 'saleStatement', id: entry.id }).then((r) => {
+              if (r?.ok) return setStatement({ label: entry.label || '未命名', text: r.statement })
+              setNotice(r?.error || '取对账单失败')
+            })
+          },
+        }, '对账单'),
         entry.quota == null ? null : h('button', { style: css.btn(false), onClick: () => resetQuota(entry) }, '归零'),
         h('button', { style: css.btn(false), onClick: () => topUp(entry, 100) }, '+100'),
         h('button', { style: css.btn(false), onClick: () => topUp(entry, -100) }, '−100'),
@@ -2021,6 +2032,19 @@ window.__ModuleLoader__.load({
               }),
               h('button', { style: css.btn(false), onClick: () => copyText(inviteFor(invite.key, invite.label)) }, '复制说明'),
               h('button', { style: { ...css.btn(false), marginLeft: '8px' }, onClick: () => setInvite(null) }, '关闭'),
+            )
+          : null,
+        statement
+          ? h('div', { style: { marginTop: '10px', marginBottom: '12px' } },
+              h('div', { style: { ...css.mono, marginBottom: '6px' } }, `对账单（${statement.label}）：`),
+              h('textarea', {
+                readOnly: true,
+                value: statement.text,
+                rows: 16,
+                style: { ...css.tierInput, width: '100%', fontFamily: 'monospace', fontSize: '12px' },
+              }),
+              h('button', { style: css.btn(false), onClick: () => copyText(statement.text) }, '复制对账单'),
+              h('button', { style: { ...css.btn(false), marginLeft: '8px' }, onClick: () => setStatement(null) }, '关闭'),
             )
           : null,
         keys.length

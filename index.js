@@ -10,7 +10,7 @@
  * extra argv, binary auto-discovery, and a CPU-only fallback.
  */
 
-import { appendFileSync, closeSync, createWriteStream, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from 'node:fs'
+import { appendFileSync, closeSync, createWriteStream, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { chmod, copyFile, readFile, readdir, rename, rm, stat, unlink } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import { freemem, homedir, networkInterfaces, totalmem } from 'node:os'
@@ -88,6 +88,14 @@ export const saleDailyReached = (entry, day) => {
   if ((entry.dailyDay ?? '') !== day) return false
   return Number(entry.dailySpent ?? 0) >= Number(entry.dailyQuota)
 }
+
+/** The rotated ledger files older than the retention window, oldest last. */
+export const ledgerSegmentsToDelete = (names, keep = 12) =>
+  names
+    .filter((name) => /^sale-ledger-\d{8}-\d{6}\.jsonl$/.test(name))
+    .sort()
+    .reverse()
+    .slice(keep)
 
 export const saleCost = (promptTokens, completionTokens, inputPerM, outputPerM) =>
   Number(((Number(promptTokens) * Number(inputPerM) + Number(completionTokens) * Number(outputPerM)) / 1e6).toFixed(6))
@@ -1960,9 +1968,69 @@ export function apply(ctx, config = {}) {
 
   /** One JSON line per served call: the invoice trail the counts cannot give. */
   const saleLedgerPath = () => join(storeDir, 'sale-ledger.jsonl')
+  const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
+  const LEDGER_KEEP_FILES = 12
+  const LEDGER_READ_BYTES = 8 * 1024 * 1024
+
+  /** Rotated files first, then the live one: callers rebuild chronological order. */
+  const saleLedgerFiles = () => {
+    let names = []
+    try {
+      names = readdirSync(storeDir).filter((name) => /^sale-ledger(-\d{8}-\d{6})?\.jsonl$/.test(name))
+    } catch {
+      return []
+    }
+    const live = names.includes('sale-ledger.jsonl') ? ['sale-ledger.jsonl'] : []
+    const old = names.filter((name) => name !== 'sale-ledger.jsonl').sort().reverse()
+    return [...live, ...old].map((name) => join(storeDir, name))
+  }
+
+  /**
+   * The ledger is append-only, so it grows forever on a busy day. Rotating at
+   * 8 MiB keeps every read bounded, and the old files are kept so a month-end
+   * statement still has last month in it.
+   */
+  const rotateLedger = () => {
+    try {
+      const file = saleLedgerPath()
+      if (!existsSync(file) || statSync(file).size < LEDGER_ROTATE_BYTES) return
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')
+      // 20261209-120102 → sale-ledger-20261209-120102.jsonl
+      renameSync(file, join(storeDir, `sale-ledger-${stamp.slice(0, 8)}-${stamp.slice(8)}.jsonl`))
+      for (const name of ledgerSegmentsToDelete(readdirSync(storeDir), LEDGER_KEEP_FILES)) unlinkSync(join(storeDir, name))
+    } catch {
+      /* rotation is housekeeping: never lose a call because it failed */
+    }
+  }
+
+  /** Rows from the newest files, capped by bytes, in chronological order. */
+  const saleLedgerRows = (maxBytes = LEDGER_READ_BYTES) => {
+    const rows = []
+    let budget = maxBytes
+    for (const file of saleLedgerFiles()) {
+      if (budget <= 0) break
+      let text = ''
+      try {
+        text = readFileSync(file, 'utf8')
+      } catch {
+        continue
+      }
+      budget -= Buffer.byteLength(text)
+      for (const line of text.split('\n')) {
+        if (!line) continue
+        try {
+          rows.push(JSON.parse(line))
+        } catch {
+          /* a torn line from a killed process is skipped, not fatal */
+        }
+      }
+    }
+    return rows.sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')))
+  }
 
   const writeLedger = (line) => {
     try {
+      rotateLedger()
       appendFileSync(saleLedgerPath(), JSON.stringify(line) + '\n', { mode: 0o600 })
     } catch {
       /* a full disk must not fail a paid call; the counters still hold */
@@ -3653,31 +3721,59 @@ export function apply(ctx, config = {}) {
         return { ok: true, sale: saleState() }
       }
 
+      // A statement a seller can paste into a chat: what the customer paid,
+      // what they used, and what is left. The three numbers must add up.
+      case 'saleStatement': {
+        const state = load()
+        const entry = saleKeys(state).find((k) => k.id === args.id)
+        if (!entry) return { ok: false, error: '找不到这个密钥' }
+        const rows = saleLedgerRows().filter((row) => row.keyId === entry.id)
+        const topups = (Array.isArray(state.saleTopups) ? state.saleTopups : []).filter((row) => row.keyId === entry.id)
+        const money = (value) => Number(value ?? 0).toFixed(6)
+        const calls = rows.length
+        const tokens = rows.reduce((sum, row) => sum + Number(row.promptTokens ?? 0) + Number(row.completionTokens ?? 0), 0)
+        const spent = Number(rows.reduce((sum, row) => sum + Number(row.credits ?? 0), 0).toFixed(6))
+        const topped = Number(topups.reduce((sum, row) => sum + Number(row.credits ?? 0), 0).toFixed(6))
+        const first = rows.length ? String(rows[0].at ?? '') : ''
+        const last = rows.length ? String(rows[rows.length - 1].at ?? '') : ''
+        const statement = [
+          `# 对账单 · ${entry.label || entry.id}`,
+          '',
+          `密钥：${entry.prefix}…（${entry.disabled ? '已停用' : '正常'}）`,
+          `当前余额：${entry.credits == null ? '不计量' : money(entry.credits) + ' 积分'}`,
+          `累计充值：${money(topped)} 积分（${topups.length} 笔）`,
+          `累计消耗：${money(spent)} 积分（${calls} 次调用，${tokens} tokens）`,
+          first ? `首次调用：${first.slice(0, 19).replace('T', ' ')}` : '首次调用：—',
+          last ? `最近调用：${last.slice(0, 19).replace('T', ' ')}` : '最近调用：—',
+          entry.quota == null ? '周期额度：不限' : `周期额度：${money(entry.spent)} / ${money(entry.quota)} 积分`,
+          entry.dailyQuota == null ? '日额度：不限' : `日额度：${money(entry.dailySpent)} / ${money(entry.dailyQuota)} 积分（${entry.dailyDay ?? ''}）`,
+          '',
+          '## 收款记录',
+          ...(topups.length
+            ? topups.slice(-20).map((row) => `- ${String(row.at ?? '').slice(0, 19).replace('T', ' ')} ${Number(row.credits) > 0 ? '+' : ''}${money(row.credits)}${row.note ? ' · ' + row.note : ''} → 余 ${money(row.balance)}`)
+            : ['- 无']),
+          '',
+          '## 最近调用',
+          ...(rows.length
+            ? rows.slice(-10).reverse().map((row) => `- ${String(row.at ?? '').slice(0, 19).replace('T', ' ')} ${row.model || ''} ${Number(row.promptTokens ?? 0)}→${Number(row.completionTokens ?? 0)} tokens 扣 ${money(row.credits)}${row.aborted ? ' · 中途挂断' : ''}`)
+            : ['- 无']),
+        ].join('\n')
+        return { ok: true, statement, calls, tokens, spent, topped }
+      }
+
       // The invoice trail: newest calls first, optionally one key only.
       case 'saleLedger': {
         const limit = Math.min(Math.max(Number(args.limit) || 50, 1), 500)
         const only = typeof args.id === 'string' ? args.id : ''
-        const file = saleLedgerPath()
-        if (!existsSync(file)) return { ok: true, entries: [], total: 0 }
-        const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean)
-        const parsed = []
-        for (const line of lines) {
-          try {
-            const item = JSON.parse(line)
-            if (!only || item.keyId === only) parsed.push(item)
-          } catch {
-            /* a torn line from a killed process is skipped, not fatal */
-          }
-        }
-        return { ok: true, entries: parsed.slice(-limit).reverse(), total: parsed.length }
+        const rows = saleLedgerRows().filter((item) => !only || item.keyId === only)
+        return { ok: true, entries: rows.slice(-limit).reverse(), total: rows.length }
       }
 
       // Seller's daily report: the panel's overview, answered from the ledger.
       case 'saleReport': {
-        const file = saleLedgerPath()
+        const rows = saleLedgerRows()
         const empty = { today: { calls: 0, credits: 0, tokens: 0 }, days: [], top: [], total: { calls: 0, credits: 0 } }
-        if (!existsSync(file)) return { ok: true, report: empty }
-        const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean)
+        if (!rows.length) return { ok: true, report: empty }
         const byDay = new Map()
         const byKey = new Map()
         const total = { calls: 0, credits: 0 }
@@ -3687,13 +3783,7 @@ export function apply(ctx, config = {}) {
           if (Number.isNaN(at.getTime())) return 'unknown'
           return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`
         }
-        for (const line of lines) {
-          let item
-          try {
-            item = JSON.parse(line)
-          } catch {
-            continue
-          }
+        for (const item of rows) {
           const credits = Number(item.credits ?? 0)
           const tokens = Number(item.promptTokens ?? 0) + Number(item.completionTokens ?? 0)
           const day = dayOf(item.at)
@@ -3739,23 +3829,12 @@ export function apply(ctx, config = {}) {
 
       // Finance wants a file, not a screenshot: the ledger as CSV.
       case 'saleExport': {
-        const file = saleLedgerPath()
         const columns = ['at', 'label', 'prefix', 'model', 'promptTokens', 'completionTokens', 'credits', 'balance', 'stream']
         const quote = (value) => {
           const text = value == null ? '' : String(value)
           return /[",\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text
         }
-        const rows = []
-        if (existsSync(file)) {
-          for (const line of readFileSync(file, 'utf8').split('\n')) {
-            if (!line) continue
-            try {
-              rows.push(JSON.parse(line))
-            } catch {
-              /* skip a torn line */
-            }
-          }
-        }
+        const rows = saleLedgerRows()
         const csv = [columns.join(','), ...rows.map((row) => columns.map((name) => quote(row[name])).join(','))].join('\n')
         return { ok: true, rows: rows.length, csv, filename: `sale-ledger-${new Date().toISOString().slice(0, 10)}.csv` }
       }
