@@ -168,16 +168,32 @@ to_node_path() {
 
 # ---- profile 定位 ----------------------------------------------------
 
+# 挑 profile：显式指定 > 已经装过本插件的（就地升级）> desktop > web > default > 第一个。
+# desktop 排在 web 前面，因为桌面版读写的是 profiles/desktop：装错 profile 的表现是
+# 「装完了但侧栏没有本地模型」，比装不上更难排查。
 find_profile() {
   if [ -n "$PROFILE_DIR" ]; then printf "%s" "$PROFILE_DIR"; return 0; fi
-  local dir
-  for dir in "$DSH_HOME/profiles/web" "$DSH_HOME/profiles/default"; do
+  local dir profiles installed
+  profiles=$(find "$DSH_HOME/profiles" -maxdepth 2 -name package.json 2>/dev/null || true)
+  [ -n "$profiles" ] || return 1
+  # 已经装过本插件的 profile 优先（就地升级），其中 desktop 再优先于 web。
+  installed=""
+  for dir in $profiles; do
+    if grep -q "\"$PLUGIN_NAME\"" "$dir" 2>/dev/null; then installed="$installed $(dirname "$dir")"; fi
+  done
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    case " $installed " in *" $dir "*) printf "%s" "$dir"; return 0 ;; esac
+  done <<EOF
+$DSH_HOME/profiles/desktop
+$DSH_HOME/profiles/web
+$DSH_HOME/profiles/default
+EOF
+  for dir in $installed; do printf "%s" "$dir"; return 0; done
+  for dir in "$DSH_HOME/profiles/desktop" "$DSH_HOME/profiles/web" "$DSH_HOME/profiles/default"; do
     if [ -f "$dir/package.json" ]; then printf "%s" "$dir"; return 0; fi
   done
-  # 其它 profile：取第一个带 package.json 的
-  dir=$(find "$DSH_HOME/profiles" -maxdepth 2 -name package.json 2>/dev/null | head -1 || true)
-  if [ -n "$dir" ]; then dirname "$dir"; return 0; fi
-  return 1
+  dirname "$(printf "%s\n" "$profiles" | head -1)"
 }
 
 # ---- package.json 读写（用 node，避免依赖 jq）-------------------------
