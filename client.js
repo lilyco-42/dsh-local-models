@@ -1781,6 +1781,7 @@ window.__ModuleLoader__.load({
       const [report, setReport] = React.useState(null)
       // Who needs a message today: money gone, deadline passing, or silence.
       const [follow, setFollow] = React.useState([])
+      const [queueText, setQueueText] = React.useState('')
       const [buyNote, setBuyNote] = React.useState('')
       const [plansText, setPlansText] = React.useState('')
       const [orders, setOrders] = React.useState([])
@@ -1822,6 +1823,10 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (sale?.topupNote) setSaleNote((current) => current || sale.topupNote)
       }, [sale?.topupNote])
+
+      React.useEffect(() => {
+        if (sale?.queue) setQueueText((current) => current || String(sale.queue.max ?? 0))
+      }, [sale?.queue?.max])
 
       React.useEffect(() => {
         if (sale?.buy?.note) setBuyNote((current) => current || sale.buy.note)
@@ -1958,6 +1963,15 @@ window.__ModuleLoader__.load({
         })
       }
 
+      // A shop ceiling, separate from per-key concurrency: five keys from one
+      // customer must not become five parallel calls on a single GPU.
+      const saveQueue = () => {
+        void call({ op: 'saleQueueSet', max: Number(queueText) }).then((r) => {
+          if (!r.ok) return setNotice(r.error ?? '设置失败')
+          setSale(r.sale)
+          setNotice(`同时在途上限：${r.sale.queue.max || '不限'}`)
+        })
+      }
       const toggleAutoStart = () => {
         setBusy(true)
         void call({ op: 'saleAutoStartSet', enabled: !sale?.autoStart }).then((r) => {
@@ -2268,6 +2282,17 @@ window.__ModuleLoader__.load({
           h('button', { style: css.btn(false), disabled: busy, onClick: toggleAutoStart }, sale?.autoStart ? '关闭按需启动' : '开启按需启动'),
         ),
         h('div', { style: { ...css.mono, marginBottom: '6px' } },
+          `同时在途：${sale?.queue?.max || '不限'}${sale?.queue?.max ? ` · 当前 ${sale?.queue?.live ?? 0}` : ''} · 满了给 503 queue_full，本机只有一张显卡时建议 1–2`,
+        ),
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px', alignItems: 'center' } },
+          h('input', {
+            value: queueText,
+            onChange: (event) => setQueueText(event.target.value),
+            placeholder: '0 = 不限',
+            style: { ...css.tierInput, width: '100px', height: '32px' },
+          }),
+          h('button', { style: css.btn(false), disabled: busy, onClick: saveQueue }, '保存上限'),
+        ),        h('div', { style: { ...css.mono, marginBottom: '6px' } },
           `试用：${sale?.trial?.enabled ? '开放' : '关闭'} · 已发 ${sale?.trial?.issued ?? 0} 把 · 每把送 ${sale?.trial?.credits ?? 0.5} 积分（日上限 ${sale?.trial?.dailyQuota ?? 0.1} · ${sale?.trial?.rpm ?? 5} 次/分）`,
         ),
         h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px', alignItems: 'center', flexWrap: 'wrap' } },
