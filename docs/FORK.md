@@ -635,3 +635,11 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 只做提示，不禁用按钮：给另一台机器下载、先囤着以后再跑，都是合理需求。
 - 零预算（探测不到显卡/内存）时不提示——「不知道」不能写成「装不下」。
 - ui-market.mjs 的假 `status` 给 8192 MiB 预算，于是 18.4 GB 的条目命中、2.3 GB 的条目不命中，断言 `MARKET_WARNS_TOO_BIG` 与 `MARKET_NO_FALSE_WARNING`（页面上只出现一次警告）。
+### `--smoke`：开张前在终端跑一遍真调用
+
+- 面板里那张「自检一次」只能给开着窗口的人用；服务器上用 SSH 的卖家需要同一套答案，还要一个能进 `set -e` 的退出码。
+- 七步与面板一致：售卖端口 / 模型在跑 / 发临时密钥（余额 1，用完即删）/ 真实调用（非流式 + 流式各一次）/ SSE 帧 / 计费到账 / 台账落行。
+- 所有 `ok` 退出 0，任一 `FAIL` 退出 1；脚本里 `--smoke || systemctl --user restart ...` 就是一条告警线。
+- 只在 `--smoke` 时走到 `process.exit`，普通人启动节点不受影响；`disposers` 会先卸载插件再退出，不留端口。
+- 实测（假 upstream，SSE + usage 5/7）：七步全绿、`credits 0.000049`；把 `--start` 去掉后 `FAIL 模型在跑 - 没有登记任何模型`、退出码 1。
+- 注意假 upstream 的模型记录必须带 `apiKey: 'server-key'`，否则插件转发时拿到 401/502 —— 这是测试脚手架的事，不是 `--smoke` 的事。

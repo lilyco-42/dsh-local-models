@@ -62,6 +62,7 @@ if (has('help') || has('h')) {
     '  --cancel <order id>    cancel an unpaid order',
     '  --digest <HH:MM>       push the daily brief to --notify at that local time',
     '  --digest-now           send the brief right now and exit',
+    '  --smoke                run one real call end to end and print every step',
     '  --print                print the sale state as JSON and exit',
   ].join('\n'))
   process.exit(0)
@@ -298,6 +299,17 @@ if (has('digest-now')) {
   const result = sent.sent ?? {}
   console.log(JSON.stringify({ ok: Boolean(result.ok), status: result.status ?? 0, error: result.error ?? '', day: result.day ?? '' }))
   process.exit(result.ok ? 0 : 2)
+}
+
+// The panel has a self-check button; a headless seller needs the same answer in a
+// terminal, with a non-zero exit code so a script can watch it.
+if (has('smoke')) {
+  const checked = await ask({ op: 'saleSmoke' })
+  const steps = checked.steps ?? []
+  for (const one of steps) console.log((one.ok ? 'ok   ' : 'FAIL ') + one.name + (one.detail ? ' - ' + one.detail : ''))
+  console.log('credits', checked.credits ?? 0, '| model', checked.model ?? '-', '| url', checked.url ?? '-')
+  for (const off of disposers) { try { off() } catch {} }
+  process.exit(checked.ok ? 0 : 1)
 }
 
 const state = (await ask({ op: 'sale' })).sale
