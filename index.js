@@ -2439,6 +2439,22 @@ const saleInflight = new Map()
       res.end(saleAccountPage())
       return
     }
+    // Liveness for reverse proxies and customers: no key, no secrets — just
+    // whether the proxy is up and whether anything is actually servable.
+    if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/v1/health')) {
+      const state = load()
+      const live = state.models.filter((m) => running.has(m.id))
+      saleSend(res, 200, {
+        ok: true,
+        service: 'dsh-local-models-sale',
+        status: live.length ? 'ok' : 'degraded',
+        models: { total: state.models.length, ready: live.length },
+        inflight: [...saleInflight.values()].reduce((sum, n) => sum + n, 0),
+        uptime_seconds: Math.floor(process.uptime()),
+      })
+      return
+    }
+
     // A browser pointed at the sale port should see the offer, not a 404.
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
       const page = saleLanding(load())

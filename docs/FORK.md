@@ -348,3 +348,11 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 错误码表覆盖 401/402/403/404/413/429/504 全部 code，客户据此能自己判断「是没钱、被限流，还是模型没起」。
 - 实测 `landing-e2e.mjs`：`LANDING +服务说明 +错误码 +too_many_inflight +x-lain42-credits +断开连接不计费 +/account +输入 / 输出`、`PRICE_CELL true`、`ACCOUNT true true`。
 - 预览图：工作区 `lyco开发/landing-preview.png`（ego-browser 全页截图）。
+
+### `/health`：反代能探活，但探不到秘密
+
+- `GET /health` 与 `/v1/health` 在授权之前处理，免密钥：反代的健康检查不会带 Authorization。
+- 返回 `ok`（代理活着）、`status`（`ok` / `degraded`，取决于有没有模型在跑）、`models.total` / `models.ready`、实时 `inflight`、`uptime_seconds`。
+- 刻意不返回密钥数、余额、模型路径——探活接口通常被反代日志记下来，往里塞业务数据等于自己泄密。e2e 断言 `NO_SECRETS`：响应体里搜不到密钥片段与模型自己的 apiKey。
+- 没有模型在跑时仍返回 200 + `degraded`：否则反代会把整站摘掉，客户只看到 502，分不清是代理挂了还是模型没起。
+- 实测 `health-e2e.mjs`：`HEALTH_NO_MODEL true degraded 0` → `HEALTH_READY 200 ok 1 1` → `INFLIGHT_VISIBLE 1`（请求在途时可见）→ `AFTER 0 number`（结束后归零）。
