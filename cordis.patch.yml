@@ -28,6 +28,25 @@
         llamaBuild: ''
         # 「售卖」标签使用的对外端口：每客户一把密钥，代理监听 0.0.0.0。
         salePort: 8890
+        # 客户接入说明里印的地址；留空则用本机地址列表。
+        # 前面挂了 TLS 反代时填 https://api.example.com/v1（见 docs/PUBLIC-SALE.md）。
+        salePublicUrl: ''
+        # 直接对公网开 HTTPS 时填 PEM 路径（留空 = 明文 http，请配合反代）。
+        # 读不到文件不会静默降级：面板会显示 tlsError。
+        saleTlsCert: ''
+        saleTlsKey: ''
+        # 在线试用：客户 POST /v1/trial {"email"} 自己领一把小额度密钥。
+        # 一个邮箱一辈子一次，一个地址每个窗口一次；邮箱只存 sha256 摘要。
+        saleTrial: false
+        saleTrialCredits: 0.5
+        saleTrialDaily: 0.1
+        saleTrialRpm: 5
+        # 挂在反代后面才设 true，否则所有客户共用反代 IP，一个试用就把后面全挡住。
+        saleTrustProxy: false
+        # 客户余额不足（402）与 /account 页展示的充值方式，例如「微信转账 30 元并备注密钥前缀」。留空则提示联系卖家。
+        saleTopupNote: ''
+        # 客户请求一个停着的模型时自动加载（显卡被别的模型占着则返回 503 gpu_busy）。
+        saleAutoStart: false
         threads: 8
         startupTimeoutMs: 180000
         # 是否自动挂载同目录的视觉投影器（mmproj）。

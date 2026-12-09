@@ -10,15 +10,17 @@
  * extra argv, binary auto-discovery, and a CPU-only fallback.
  */
 
-import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { chmod, copyFile, readFile, readdir, rename, rm, stat, unlink } from 'node:fs/promises'
+import { appendFileSync, closeSync, createWriteStream, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
+import { chmod, copyFile, open, readFile, readdir, rename, rm, stat, statfs, unlink } from 'node:fs/promises'
 import { Readable } from 'node:stream'
+import { Buffer } from 'node:buffer'
 import { freemem, homedir, networkInterfaces, totalmem } from 'node:os'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { basename, delimiter, dirname, extname, join } from 'node:path'
 import { execFile, spawn } from 'node:child_process'
 import { connect } from 'node:net'
 import { createServer, get as httpGet, request as httpRequest } from 'node:http'
+import { createServer as createTlsServer } from 'node:https'
 import { promisify } from 'node:util'
 import { kvBytesPerToken, readGguf } from './gguf.js'
 
@@ -26,7 +28,89 @@ const execFileAsync = promisify(execFile)
 
 // Exported for tests: the release table is a pure function, and the only way to
 // check every platform without owning every platform is to call it directly.
-export { runtimeAssetName, runtimeAssetPattern }
+export { RUNTIME_BUILD, runtimeAssetName, runtimeAssetPattern }
+
+/**
+ * Credits for one call. Kept free of state so the price rule can be tested
+ * without a running proxy: credits per million tokens, rounded to 6 decimals
+ * because that is the smallest unit the balance headers print.
+ */
+/**
+ * A key with a period quota stops once its spend reaches it, even when the
+ * balance still has room. Pure so the rule is testable without a server.
+ */
+/**
+ * The only paths the sale proxy forwards. A whitelist, not a passthrough:
+ * llama-server grows helper routes (/props, /metrics, /slots) that customers
+ * must never reach, and a new one would otherwise be exposed by default.
+ */
+export const SALE_ROUTES = Object.freeze({
+  '/v1/chat/completions': 'chat',
+  '/v1/completions': 'chat',
+  '/v1/embeddings': 'embeddings',
+  '/v1/responses': 'chat',
+})
+
+export const saleRouteOf = (pathname) => SALE_ROUTES[String(pathname ?? '')] ?? ''
+
+export const saleQuotaReached = (entry) => {
+  if (!entry || entry.quota == null) return false
+  return Number(entry.spent ?? 0) >= Number(entry.quota)
+}
+
+/** Local calendar day, so a quota resets at the seller's midnight, not UTC's. */
+export const saleDayKey = (at = new Date()) => {
+  const d = at instanceof Date ? at : new Date(at)
+  const pad = (n) => String(n).padStart(2, '0')
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
+}
+
+/** Emails are only ever kept as a digest: a trial list is not a mailing list. */
+export const trialEmailKey = (email) => createHash('sha256').update(String(email).trim().toLowerCase()).digest('hex')
+
+/**
+ * Who may still take a trial key. Returns '' when allowed, otherwise the code
+ * to answer with — the caller only maps it to a status and a sentence.
+ */
+export const trialBlocked = (trials, ip, emailKey, now = Date.now(), perIpMs = 24 * 60 * 60 * 1000) => {
+  const list = Array.isArray(trials) ? trials : []
+  if (list.some((row) => row && row.emailKey && row.emailKey === emailKey)) return 'email_used'
+  if (list.some((row) => row && row.ip === ip && now - Number(row.at ?? 0) < perIpMs)) return 'ip_used'
+  return ''
+}
+
+/**
+ * A stale day never blocks: the counter is meant to reset, and the caller rolls
+ * it over on the next call. Checking `dailyDay` here keeps the pure function
+ * honest instead of relying on that side effect having happened first.
+ */
+export const saleDailyReached = (entry, day) => {
+  if (!entry || entry.dailyQuota == null) return false
+  if ((entry.dailyDay ?? '') !== day) return false
+  return Number(entry.dailySpent ?? 0) >= Number(entry.dailyQuota)
+}
+
+/**
+ * Whether a key has used up its in-flight slots. A local llama-server serves
+ * one request at a time, so a second batch job on the same key only queues
+ * behind the first and slows everyone — reject it instead of pretending.
+ */
+export const saleConcurrencyBlocked = (inflight, limit) => {
+  const cap = Number(limit ?? 0)
+  if (!Number.isFinite(cap) || cap <= 0) return false
+  return Number(inflight ?? 0) >= cap
+}
+
+/** The rotated ledger files older than the retention window, oldest last. */
+export const ledgerSegmentsToDelete = (names, keep = 12) =>
+  names
+    .filter((name) => /^sale-ledger-\d{8}-\d{6}\.jsonl$/.test(name))
+    .sort()
+    .reverse()
+    .slice(keep)
+
+export const saleCost = (promptTokens, completionTokens, inputPerM, outputPerM) =>
+  Number(((Number(promptTokens) * Number(inputPerM) + Number(completionTokens) * Number(outputPerM)) / 1e6).toFixed(6))
 
 /** Host services this plugin reads. */
 export const inject = ['webServer']
@@ -64,6 +148,24 @@ const DEFAULTS = {
   // Port the resale proxy listens on when selling is switched on. One port for
   // the whole plugin: every customer key picks its own model through `models`.
   salePort: 8890,
+  saleTlsCert: '',
+  saleTlsKey: '',
+  // Optional public origin used in the customer hand-out, e.g. https://api.example.com/v1.
+  salePublicUrl: '',
+  // Self-service trial keys. Off by default: handing out keys is a decision.
+  saleTrial: false,
+  // What one trial key is worth: a balance to spend, a smaller daily cap so a
+  // single actor cannot drain the balance in one burst, and a rate limit.
+  saleTrialCredits: 0.5,
+  saleTrialDaily: 0.1,
+  saleTrialRpm: 5,
+  // One trial per email, and one per address per this window.
+  saleTrialPerIpMs: 86400000,
+  // Set true when a reverse proxy fronts the sale port, so trials count the
+  // real client from X-Forwarded-For instead of every caller sharing one IP.
+  saleTrustProxy: false,
+  saleTopupNote: '',
+  saleAutoStart: false,
   threads: 8,
   startupTimeoutMs: 180000,
   // Attach a matching vision projector automatically. It costs the same VRAM
@@ -137,6 +239,38 @@ function mirrorUrls(repo, file) {
   urls.push(`https://modelscope.cn/models/${repo}/resolve/master/${file}`)
   urls.push(`https://huggingface.co/${repo}/resolve/main/${file}`)
   return [...new Set(urls)]
+}
+
+// A customer whose first mirror is blocked needs a way to say "try the next
+// one" without wiping a half-finished .part. Rotation keeps the attempt order
+// explicit instead of hiding it inside a loop index.
+export function rotateMirrors(urls, start = 0) {
+  const list = Array.isArray(urls) ? urls : []
+  if (list.length < 2) return [...list]
+  const offset = Number.isInteger(start) && start > 0 ? start % list.length : 0
+  return [...list.slice(offset), ...list.slice(0, offset)]
+}
+
+// HF publishes exact sizes, so a 10% margin covers the filesystem's own bookkeeping
+// (and the .part file living beside the final one). Without the margin a download
+// that fits on paper dies at 99% with ENOSPC, which reads like a network failure.
+export function enoughDisk(freeBytes, needBytes) {
+  const need = Number(needBytes) || 0
+  if (need <= 0) return true
+  return Number(freeBytes) >= need * 1.1
+}
+
+export function formatAttempts(attempts, limit = 3) {
+  const rows = (Array.isArray(attempts) ? attempts : []).slice(-limit)
+  return rows.map((a) => `${hostOf(a.url)} → ${a.error}`).join('；')
+}
+
+function hostOf(url) {
+  try {
+    return new URL(url).host
+  } catch {
+    return String(url ?? '')
+  }
 }
 
 /**
@@ -259,6 +393,20 @@ function runtimeUrls(build, name) {
  * those embed the toolchain version; a table entry is used only when the API
  * cannot be reached and the name is deterministic.
  */
+/**
+ * The CUDA build ships a separate `cudart-…` bundle that matches the same
+ * pattern but carries only the runtime DLLs. Sorting alphabetically picks it
+ * ("cudart-" < "llama-"), the download looks fine, and then there is no
+ * llama-server inside the archive at all.
+ */
+export function pickRuntimeAsset(names, pattern) {
+  const rank = (name) => (name.startsWith('llama-') ? 0 : 1)
+  return names
+    .filter((name) => pattern.test(name))
+    .filter((name) => !/(^|[-/])cudart-/.test(name))
+    .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
+}
+
 async function resolveRuntimeAsset(build, platform, arch, backend) {
   const pattern = runtimeAssetPattern(platform, arch, backend)
   let lastError = '运行平台不受支持'
@@ -272,7 +420,7 @@ async function resolveRuntimeAsset(build, platform, arch, backend) {
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         const release = await res.json()
         const assets = Array.isArray(release.assets) ? release.assets : []
-        const hit = assets.filter((item) => pattern.test(String(item.name))).sort((a, b) => String(a.name).localeCompare(String(b.name)))[0]
+        const hit = pickRuntimeAsset(assets.map((item) => String(item.name)), pattern)[0]
         if (hit) return { name: String(hit.name), url: String(hit.browser_download_url ?? '') }
         lastError = `构建 ${build} 里没有匹配 ${pattern} 的资产`
       } catch (error) {
@@ -293,9 +441,25 @@ function readJson(path, fallback) {
   }
 }
 
-/** Write JSON with a trailing newline so diffs stay readable. */
-function writeJson(path, value, mode = 0o644) {
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode })
+/**
+ * Write JSON with a trailing newline so diffs stay readable.
+ *
+ * The store holds every customer key and balance, so it is never truncated in
+ * place: the body is written to a temp file, flushed to disk, and only then
+ * renamed over the original. A crash (or a full disk) leaves the previous
+ * store intact instead of a half-written one that reads back as empty.
+ */
+export function writeJson(path, value, mode = 0o644) {
+  const body = `${JSON.stringify(value, null, 2)}\n`
+  const temp = `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
+  const fd = openSync(temp, 'w', mode)
+  try {
+    writeSync(fd, body)
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+  renameSync(temp, path)
 }
 
 /** Read a request body as UTF-8 text, bounded. */
@@ -599,6 +763,91 @@ async function detectVramMiB() {
  * distinct answer from "not ours": without a command line there is no evidence
  * either way, so the caller must leave the process and its record intact.
  */
+/**
+ * Last lines of a log file, capped by bytes: a model that has been running for
+ * days leaves a log far bigger than anything worth pasting into an issue.
+ */
+export async function tailLog(file, lines = 60, maxBytes = 256 * 1024) {
+  let handle = null
+  try {
+    handle = await open(file, 'r')
+    const { size } = await handle.stat()
+    const length = Math.min(size, maxBytes)
+    const buffer = Buffer.alloc(length)
+    await handle.read(buffer, 0, length, size - length)
+    let body = buffer.toString('utf8')
+    // The window starts at an arbitrary byte, so the first line is usually a
+    // fragment; drop it rather than show half a line (and half a UTF-8 char).
+    if (size > length) {
+      const cut = body.indexOf('\n')
+      if (cut >= 0) body = body.slice(cut + 1)
+    }
+    return body.split('\n').slice(-lines).join('\n')
+  } catch {
+    return ''
+  } finally {
+    if (handle) await handle.close().catch(() => {})
+  }
+}
+
+// Advice that depends on what the report actually says: a Windows user with no
+// PowerShell needs a different next step than a Linux user whose backend fell
+// back to CPU. Pure so the order and wording stays testable.
+export function diagnoseNextSteps(input = {}) {
+  const { platform = process.platform, serverExeFound = true, hardware = {}, models = [], provider = null } = input
+  const steps = []
+  if (!serverExeFound) {
+    steps.push('没有找到 llama-server：在面板点「下载运行时」，或在仓库目录执行 `bash install.sh`（Windows 用 Git Bash），也可以 `export LLAMA_SERVER=/绝对路径/llama-server`')
+    if (platform === 'win32') {
+      steps.push('Windows 解压靠 PowerShell 的 Expand-Archive；没有 PowerShell 就手动解压 `llama-*-bin-win-*-x64.zip`，把 `llama-server.exe` 和同目录 DLL 一起放进 <模型目录>/bin')
+    }
+    if (platform === 'linux') {
+      steps.push('Linux 下载成功但启动报缺库：装 `libvulkan1` + `mesa-vulkan-drivers`（Vulkan），或跑 `ldd llama-server | grep not.found` 看缺哪个')
+    }
+  }
+  if (!models.length) {
+    steps.push('还没有模型：在「市场」标签挑一个（Qwen3-0.6B 最小，约 400 MB），或执行 `bash install.sh --model qwen3-1.7b`')
+  }
+  if (models.length === 1 && !models[0].running) {
+    steps.push('唯一的模型正停着：点模型卡片上的「启动」；起不来的原因看上面的日志段')
+  } else if (models.length > 1 && models.every((m) => !m.running)) {
+    steps.push(`${models.length} 个模型都停着：点模型卡片上的「启动」；起不来的原因看上面每个模型的日志段`)
+  }
+  if ((hardware.backend ?? '') === 'cpu' && platform !== 'darwin') {
+    steps.push('当前按 CPU 预算推荐参数：有独立显卡时把配置里的 `backend` 改成 `cuda`（NVIDIA）或 `vulkan`（AMD/Intel）')
+  }
+  if (provider && provider.ok === false) {
+    steps.push(`模型选择器没接上：${provider.error}。重启 DSH 客户端后仍失败，请把这份报告贴到 issue`)
+  }
+  const budget = Number(hardware.vramMiB ?? 0)
+  if (budget > 0 && budget < 2048) {
+    steps.push(`可用预算只有约 ${Math.round(budget)} MiB：把上下文降到 8192、KV 选 q4_0，否则加载阶段就会失败`)
+  }
+  if (!steps.length) {
+    steps.push('没有发现明显问题：如果只是回答慢，把这份报告连同输入/输出 tok/s 一起贴出来')
+  }
+  return steps
+}
+
+// Free space where the model will land. A statfs failure must not block the
+// download (some filesystems and older Node builds throw here), so it reports
+// Infinity and lets the write itself decide.
+async function diskFreeBytes(dir) {
+  try {
+    const info = await statfs(dir)
+    return Number(info.bavail) * Number(info.bsize)
+  } catch {
+    return Number.POSITIVE_INFINITY
+  }
+}
+
+// The 402 body is the only thing a customer sees when the money runs out, so it
+// carries the seller's own top-up instructions instead of a generic "充值".
+export function saleBrokeHint(balance, topupNote = '') {
+  const head = `余额不足：${Number(balance ?? 0).toFixed(6)} 积分`
+  const note = String(topupNote ?? '').trim()
+  return note ? `${head}。充值方式：${note}` : `${head}。请联系卖家充值后重试`
+}
 async function readCmdline(pid) {
   try {
     if (process.platform === 'linux') {
@@ -919,6 +1168,7 @@ export function apply(ctx, config = {}) {
     const target = join(storeDir, name)
     if (existsSync(target)) return { ok: false, error: '这个模型已经下载过了' }
 
+    const mirrors = rotateMirrors(mirrorUrls(entry.repo, entry.file), Number(entry.mirror) || 0)
     const job = {
       alias,
       file: name,
@@ -927,6 +1177,12 @@ export function apply(ctx, config = {}) {
       state: 'running',
       error: '',
       url: '',
+      mirrors,
+      mirrorIndex: Number(entry.mirror) || 0,
+      // Every failed attempt is kept: "HTTP 403 from hf-mirror.com" tells the
+      // user to pick another mirror, "体积不符" tells them the CDN served HTML.
+      attempts: [],
+      freeMiB: 0,
       controller: new AbortController(),
     }
     downloads.set(alias, job)
@@ -937,7 +1193,14 @@ export function apply(ctx, config = {}) {
       const part = `${target}.part`
       let lastError = ''
       try {
-        for (const url of mirrorUrls(entry.repo, entry.file)) {
+        const free = await diskFreeBytes(storeDir)
+        job.freeMiB = Math.round(free / 1024 / 1024)
+        if (!enoughDisk(free, entry.bytes)) {
+          job.state = 'error'
+          job.error = `磁盘空间不足：需要约 ${Math.ceil((Number(entry.bytes) * 1.1) / 1024 / 1024)} MiB，可用 ${job.freeMiB} MiB`
+          return
+        }
+        for (const url of job.mirrors) {
           job.url = url
           try {
             await fetchInto(url, part, entry, job)
@@ -969,6 +1232,8 @@ export function apply(ctx, config = {}) {
               return
             }
             lastError = String(error?.message ?? error)
+            job.attempts.push({ url, error: lastError })
+            job.lastUrl = url
           }
         }
         job.state = 'error'
@@ -983,10 +1248,10 @@ export function apply(ctx, config = {}) {
   }
 
   /** Download one built-in catalog alias. */
-  const downloadModel = (alias) => {
+  const downloadModel = (alias, mirror = 0) => {
     const entry = CATALOG.find((item) => item.alias === alias)
     if (!entry) return { ok: false, error: `未知模型：${alias}` }
-    return downloadEntry(entry)
+    return downloadEntry({ ...entry, mirror })
   }
 
   /**
@@ -1167,6 +1432,9 @@ export function apply(ctx, config = {}) {
                 total: live.total,
                 error: live.error,
                 url: live.url,
+                attempts: live.attempts ?? [],
+                mirrors: live.mirrors ?? [],
+                freeMiB: live.freeMiB ?? 0,
               }
             : null,
         }
@@ -1180,6 +1448,11 @@ export function apply(ctx, config = {}) {
         total: job.total,
         error: job.error,
         url: job.url,
+        lastUrl: job.lastUrl ?? '',
+        attempts: job.attempts ?? [],
+        mirrors: job.mirrors ?? [],
+        mirrorIndex: job.mirrorIndex ?? 0,
+        freeMiB: job.freeMiB ?? 0,
       })),
     }
   }
@@ -1724,7 +1997,8 @@ export function apply(ctx, config = {}) {
   // customer keys, and forwards with the model's own key.
 
   let saleServer = null
-  let saleSavedAt = 0
+  let saleTlsActive = false
+  let saleTlsError = ''
 
   const saleKeys = (state) => {
     if (!Array.isArray(state.saleKeys)) state.saleKeys = []
@@ -1745,14 +2019,100 @@ export function apply(ctx, config = {}) {
     requests: entry.requests ?? 0,
     promptTokens: entry.promptTokens ?? 0,
     completionTokens: entry.completionTokens ?? 0,
+    // null means the key is not metered: it may call without a balance.
+    credits: entry.credits ?? null,
+    // Spend cap per billing period; /saleKeyReset clears it.
+    quota: entry.quota ?? null,
+    spent: Number(entry.spent ?? 0),
+    // Spend cap per calendar day, rolled over automatically.
+    dailyQuota: entry.dailyQuota ?? null,
+    dailySpent: Number(entry.dailySpent ?? 0),
+    dailyDay: entry.dailyDay ?? null,
+    rpm: entry.rpm ?? 0,
+    // 0 = unlimited; otherwise how many requests this key may hold open.
+    concurrency: entry.concurrency ?? 0,
+    inflight: saleInflight.get(entry.hash) ?? 0,
+    inputPerM: entry.inputPerM ?? null,
+    outputPerM: entry.outputPerM ?? null,
+    lastCost: entry.lastCost ?? 0,
   })
+
+  /**
+   * One key, one shape. The panel, the trial route and any future issuer all
+   * build keys here, so a field cannot exist in one path and be missing in the
+   * other — which is exactly how `dailyQuota` would have gone wrong.
+   */
+  const saleKeyMake = (state, fields = {}) => {
+    const raw = 'sk-' + randomBytes(18).toString('base64url')
+    const keys = saleKeys(state)
+    const num = (value) => (value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value))
+    const positive = (value) => {
+      const n = num(value)
+      return n != null && n > 0 ? n : null
+    }
+    const entry = {
+      id: 'k_' + randomUUID(),
+      label: typeof fields.label === 'string' && fields.label.trim() ? fields.label.trim() : '客户 ' + (keys.length + 1),
+      prefix: raw.slice(0, 10),
+      hash: saleHash(raw),
+      models: Array.isArray(fields.models)
+        ? fields.models.filter((name) => typeof name === 'string' && name.trim()).map((name) => name.trim())
+        : [],
+      createdAt: new Date().toISOString(),
+      disabled: false,
+      requests: 0,
+      promptTokens: 0,
+      completionTokens: 0,
+      // null = unmetered; a number caps what this key may spend.
+      credits: num(fields.credits),
+      quota: positive(fields.quota),
+      spent: 0,
+      dailyQuota: positive(fields.dailyQuota),
+      dailySpent: 0,
+      dailyDay: saleDayKey(),
+      rpm: Math.floor(positive(fields.rpm) ?? 0),
+      // 0 = let the customer hold as many requests open as they like.
+      concurrency: Math.floor(positive(fields.concurrency) ?? 0),
+      inputPerM: num(fields.inputPerM),
+      outputPerM: num(fields.outputPerM),
+    }
+    keys.push(entry)
+    return { entry, raw }
+  }
+
+  /**
+   * The address a customer reached us from. X-Forwarded-For is client-written,
+   * so it is only honoured when the seller states a proxy sits in front.
+   */
+  const saleClientIp = (req) => {
+    const direct = String(req.socket?.remoteAddress ?? '').replace(/^::ffff:/, '')
+    if (!cfg.saleTrustProxy) return direct
+    const forwarded = String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim()
+    return forwarded || direct
+  }
+
+  /**
+   * A seller without a reverse proxy still needs HTTPS: a bare http://
+   * endpoint means the customer's key travels in clear text on every call.
+   * Both files must be readable, otherwise we stay on http and say why.
+   */
+  const saleTlsOptions = () => {
+    if (!cfg.saleTlsCert || !cfg.saleTlsKey) return null
+    try {
+      return { cert: readFileSync(cfg.saleTlsCert), key: readFileSync(cfg.saleTlsKey) }
+    } catch (error) {
+      saleTlsError = '读不到证书或私钥：' + error.message
+      return null
+    }
+  }
 
   const saleAddresses = () => {
     const port = saleServer?.address()?.port ?? cfg.salePort
-    const urls = ['http://127.0.0.1:' + port + '/v1']
+    const scheme = saleTlsActive ? 'https://' : 'http://'
+    const urls = [scheme + '127.0.0.1:' + port + '/v1']
     for (const list of Object.values(networkInterfaces())) {
       for (const item of list ?? []) {
-        if (item.family === 'IPv4' && !item.internal) urls.push('http://' + item.address + ':' + port + '/v1')
+        if (item.family === 'IPv4' && !item.internal) urls.push(scheme + item.address + ':' + port + '/v1')
       }
     }
     return urls
@@ -1764,26 +2124,194 @@ export function apply(ctx, config = {}) {
     return Math.max(1, cjk + Math.ceil((String(text).length - cjk) / 4))
   }
 
-  /** Aggregate counters; a busy endpoint must not rewrite the store per call. */
-  const saleBump = (digest, promptTokens, completionTokens) => {
+  const saleHits = new Map()
+// Requests currently streaming per key. A local llama-server serves one
+// request at a time, so without a per-key cap one client's batch job starves
+// every other customer while their prompts sit in the queue.
+const saleInflight = new Map()
+
+  /** One JSON line per served call: the invoice trail the counts cannot give. */
+  const saleLedgerPath = () => join(storeDir, 'sale-ledger.jsonl')
+  const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
+  const LEDGER_KEEP_FILES = 12
+  const LEDGER_READ_BYTES = 8 * 1024 * 1024
+
+  /** Rotated files first, then the live one: callers rebuild chronological order. */
+  const saleLedgerFiles = () => {
+    let names = []
     try {
-      const state = load()
-      const entry = saleKeys(state).find((k) => k.hash === digest)
-      if (!entry) return
-      entry.requests = (entry.requests ?? 0) + 1
-      entry.promptTokens = (entry.promptTokens ?? 0) + promptTokens
-      entry.completionTokens = (entry.completionTokens ?? 0) + completionTokens
-      entry.lastUsedAt = new Date().toISOString()
-      if (Date.now() - saleSavedAt > 1000) {
-        saleSavedAt = Date.now()
-        save(state)
-      }
+      names = readdirSync(storeDir).filter((name) => /^sale-ledger(-\d{8}-\d{6})?\.jsonl$/.test(name))
     } catch {
-      /* counters are best-effort; a failed write must not break the call */
+      return []
+    }
+    const live = names.includes('sale-ledger.jsonl') ? ['sale-ledger.jsonl'] : []
+    const old = names.filter((name) => name !== 'sale-ledger.jsonl').sort().reverse()
+    return [...live, ...old].map((name) => join(storeDir, name))
+  }
+
+  /**
+   * The ledger is append-only, so it grows forever on a busy day. Rotating at
+   * 8 MiB keeps every read bounded, and the old files are kept so a month-end
+   * statement still has last month in it.
+   */
+  const rotateLedger = () => {
+    try {
+      const file = saleLedgerPath()
+      if (!existsSync(file) || statSync(file).size < LEDGER_ROTATE_BYTES) return
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')
+      // 20261209-120102 → sale-ledger-20261209-120102.jsonl
+      renameSync(file, join(storeDir, `sale-ledger-${stamp.slice(0, 8)}-${stamp.slice(8)}.jsonl`))
+      for (const name of ledgerSegmentsToDelete(readdirSync(storeDir), LEDGER_KEEP_FILES)) unlinkSync(join(storeDir, name))
+    } catch {
+      /* rotation is housekeeping: never lose a call because it failed */
     }
   }
 
-  const saleAuthorize = (req) => {
+  /** Rows from the newest files, capped by bytes, in chronological order. */
+  const saleLedgerRows = (maxBytes = LEDGER_READ_BYTES) => {
+    const rows = []
+    let budget = maxBytes
+    for (const file of saleLedgerFiles()) {
+      if (budget <= 0) break
+      let text = ''
+      try {
+        text = readFileSync(file, 'utf8')
+      } catch {
+        continue
+      }
+      budget -= Buffer.byteLength(text)
+      for (const line of text.split('\n')) {
+        if (!line) continue
+        try {
+          rows.push(JSON.parse(line))
+        } catch {
+          /* a torn line from a killed process is skipped, not fatal */
+        }
+      }
+    }
+    return rows.sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')))
+  }
+
+  const writeLedger = (line) => {
+    try {
+      rotateLedger()
+      appendFileSync(saleLedgerPath(), JSON.stringify(line) + '\n', { mode: 0o600 })
+    } catch {
+      /* a full disk must not fail a paid call; the counters still hold */
+    }
+  }
+
+  /** Credits per million tokens; a per-key override wins over the global price. */
+  /**
+   * The statement is the same text for the seller's panel and for the
+   * customer's own page: one builder, so the numbers cannot disagree.
+   */
+  const saleStatementFor = (state, entry) => {
+    const rows = saleLedgerRows().filter((row) => row.keyId === entry.id)
+    const topups = (Array.isArray(state.saleTopups) ? state.saleTopups : []).filter((row) => row.keyId === entry.id)
+    const money = (value) => Number(value ?? 0).toFixed(6)
+    const calls = rows.length
+    const tokens = rows.reduce((sum, row) => sum + Number(row.promptTokens ?? 0) + Number(row.completionTokens ?? 0), 0)
+    const spent = Number(rows.reduce((sum, row) => sum + Number(row.credits ?? 0), 0).toFixed(6))
+    const topped = Number(topups.reduce((sum, row) => sum + Number(row.credits ?? 0), 0).toFixed(6))
+    const first = rows.length ? String(rows[0].at ?? '') : ''
+    const last = rows.length ? String(rows[rows.length - 1].at ?? '') : ''
+    const stamp = (iso) => String(iso ?? '').slice(0, 19).replace('T', ' ')
+    const statement = [
+      `# 对账单 · ${entry.label || entry.id}`,
+      '',
+      `密钥：${entry.prefix}…（${entry.disabled ? '已停用' : '正常'}）`,
+      `当前余额：${entry.credits == null ? '不计量' : money(entry.credits) + ' 积分'}`,
+      `累计充值：${money(topped)} 积分（${topups.length} 笔）`,
+      `累计消耗：${money(spent)} 积分（${calls} 次调用，${tokens} tokens）`,
+      first ? `首次调用：${stamp(first)}` : '首次调用：—',
+      last ? `最近调用：${stamp(last)}` : '最近调用：—',
+      entry.quota == null ? '周期额度：不限' : `周期额度：${money(entry.spent)} / ${money(entry.quota)} 积分`,
+      entry.dailyQuota == null ? '日额度：不限' : `日额度：${money(entry.dailySpent)} / ${money(entry.dailyQuota)} 积分（${entry.dailyDay ?? ''}）`,
+      '',
+      '## 收款记录',
+      ...(topups.length
+        ? topups.slice(-20).map((row) => `- ${stamp(row.at)} ${Number(row.credits) > 0 ? '+' : ''}${money(row.credits)}${row.note ? ' · ' + row.note : ''} → 余 ${money(row.balance)}`)
+        : ['- 无']),
+      '',
+      '## 最近调用',
+      ...(rows.length
+        ? rows.slice(-10).reverse().map((row) => `- ${stamp(row.at)} ${row.model || ''} ${Number(row.promptTokens ?? 0)}→${Number(row.completionTokens ?? 0)} tokens 扣 ${money(row.credits)}${row.aborted ? ' · 中途挂断' : ''}`)
+        : ['- 无']),
+    ].join('\n')
+    return { statement, calls, tokens, spent, topped }
+  }
+
+  /** A key may carry its own price; the global one is only the fallback. */
+  const saleKeyPrice = (entry, state) => {
+    const base = salePrice(state)
+    return {
+      input: Number(entry.inputPerM ?? base.input),
+      output: Number(entry.outputPerM ?? base.output),
+    }
+  }
+
+  const salePrice = (state) => ({
+    input: Number(state.salePricing?.input ?? 1.5),
+    output: Number(state.salePricing?.output ?? 6),
+  })
+
+  /**
+   * Book one served call: counters always, credits only on a metered key.
+   * Returns the numbers the response headers report.
+   */
+  const saleCharge = (digest, promptTokens, completionTokens, meta = {}) => {
+    try {
+      const state = load()
+      const entry = saleKeys(state).find((k) => k.hash === digest)
+      if (!entry) return { credits: 0, balance: null }
+      const price = salePrice(state)
+      const inputPerM = Number(entry.inputPerM ?? price.input)
+      const outputPerM = Number(entry.outputPerM ?? price.output)
+      const cost = saleCost(promptTokens, completionTokens, inputPerM, outputPerM)
+      entry.requests = (entry.requests ?? 0) + 1
+      entry.promptTokens = (entry.promptTokens ?? 0) + promptTokens
+      entry.completionTokens = (entry.completionTokens ?? 0) + completionTokens
+      entry.lastCost = cost
+      entry.spent = Number((Number(entry.spent ?? 0) + cost).toFixed(6))
+      const day = saleDayKey()
+      if (entry.dailyDay !== day) {
+        entry.dailyDay = day
+        entry.dailySpent = 0
+      }
+      entry.dailySpent = Number((Number(entry.dailySpent ?? 0) + cost).toFixed(6))
+      entry.lastUsedAt = new Date().toISOString()
+      if (entry.credits != null) entry.credits = Number((Number(entry.credits) - cost).toFixed(6))
+      writeLedger({
+        at: entry.lastUsedAt,
+        keyId: entry.id,
+        label: entry.label ?? '',
+        prefix: entry.prefix ?? '',
+        model: meta.model ?? '',
+        promptTokens,
+        completionTokens,
+        credits: cost,
+        balance: entry.credits ?? null,
+        stream: Boolean(meta.stream),
+        // True when the customer hung up mid-stream: they were billed for the
+        // tokens that actually reached them, not for the whole answer.
+        aborted: Boolean(meta.aborted),
+      })
+      // Never throttle a charge: a skipped write would silently refund the call
+      // and leave the counters one behind the ledger.
+      save(state)
+      return { credits: cost, balance: entry.credits ?? null }
+    } catch {
+      /* counters are best-effort; a failed write must not break the call */
+      return { credits: 0, balance: null }
+    }
+  }
+
+  /**
+   * `soft` skips the rate limit and the balance check: asking your own balance
+   * must work even when the key is broke or throttled.
+   */
+  const saleAuthorize = (req, soft = false) => {
     const raw = String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '').trim()
     if (!raw) return { error: { status: 401, code: 'missing_key', message: '缺少 Authorization: Bearer <key>' } }
     const state = load()
@@ -1796,7 +2324,79 @@ export function apply(ctx, config = {}) {
         timingSafeEqual(Buffer.from(key.hash), Buffer.from(digest)),
     )
     if (!entry) return { error: { status: 401, code: 'invalid_key', message: '密钥无效或已停用' } }
-    return { entry, state, digest }
+
+    // Rate limit first: a flood costs nothing to reject and must not reach the
+    // balance check, or a broken client would drain a funded key by retrying.
+    const rpm = Number(entry.rpm ?? 0)
+    let rate = null
+    if (rpm > 0) {
+      const now = Date.now()
+      const hits = (saleHits.get(digest) ?? []).filter((at) => now - at < 60000)
+      // The window is a list of timestamps, so the reset is when the oldest
+      // one expires — not a fixed 60 s from now, which would move every call.
+      const resetMs = hits.length ? Math.max(0, hits[0] + 60000 - now) : 60000
+      if (!soft) {
+        if (hits.length >= rpm) {
+          return {
+            error: {
+              status: 429,
+              code: 'rate_limited',
+              message: '超过每分钟 ' + rpm + ' 次限制',
+              retryAfter: Math.max(1, Math.ceil(resetMs / 1000)),
+            },
+            rate: { limit: rpm, remaining: 0, resetMs },
+          }
+        }
+        hits.push(now)
+        saleHits.set(digest, hits)
+      }
+      rate = { limit: rpm, remaining: Math.max(0, rpm - hits.length), resetMs }
+    }
+
+    // In-flight cap: a second batch job on the same key is rejected here so
+    // the first one is not slowed down for everyone behind it. Counted after
+    // the rpm window, which is the cheaper rejection.
+    const concurrency = Number(entry.concurrency ?? 0)
+    if (!soft && saleConcurrencyBlocked(saleInflight.get(digest) ?? 0, concurrency)) {
+      return {
+        error: {
+          status: 429,
+          code: 'too_many_inflight',
+          message: '这个密钥已有 ' + concurrency + ' 个请求在处理中，请等其中一个结束再发',
+          retryAfter: 5,
+        },
+        rate: { limit: rpm, remaining: 0, resetMs: 5000 },
+      }
+    }
+
+    // A new local day resets the daily counter before anything reads it, and
+    // the rollover is persisted even for a soft call so /v1/me never shows a
+    // yesterday total.
+    const day = saleDayKey()
+    if (entry.dailyQuota != null && entry.dailyDay !== day) {
+      entry.dailyDay = day
+      entry.dailySpent = 0
+      save(state)
+    }
+
+    if (!soft && saleDailyReached(entry, day)) {
+      return { error: { status: 403, code: 'daily_quota_exhausted', message: '今日额度已用完（' + Number(entry.dailySpent ?? 0).toFixed(6) + ' / ' + Number(entry.dailyQuota).toFixed(6) + ' 积分），明日自动恢复' } }
+    }
+
+    if (!soft && saleQuotaReached(entry)) {
+      return { error: { status: 403, code: 'quota_exhausted', message: '本周期额度已用完（' + Number(entry.spent ?? 0).toFixed(6) + ' / ' + Number(entry.quota).toFixed(6) + ' 积分）' } }
+    }
+
+    if (!soft && entry.credits != null && Number(entry.credits) <= 0) {
+      return { error: { status: 402, code: 'insufficient_credits', message: saleBrokeHint(entry.credits, topupNoteOf(state)) } }
+    }
+    return { entry, state, digest, rate }
+  }
+
+  /** Seller-written top-up instructions; the state value wins over the config. */
+  const topupNoteOf = (state) => {
+    const saved = typeof state?.saleTopupNote === 'string' ? state.saleTopupNote : ''
+    return (saved || cfg.saleTopupNote || '').trim()
   }
 
   const saleAllowed = (entry, model) => {
@@ -1806,18 +2406,72 @@ export function apply(ctx, config = {}) {
     return allow.some((name) => names.includes(name))
   }
 
-  const salePick = (state, entry, wanted) => {
+  const saleAutoStartOn = (state) => Boolean(state.saleAutoStart ?? cfg.saleAutoStart)
+
+  // Two customers asking for the same cold model should wait for one load, not
+  // race two llama-server processes onto the same port.
+  const saleStarts = new Map()
+  const saleStartModel = (state, model) => {
+    const pending = saleStarts.get(model.id)
+    if (pending) return pending
+    const task = start(state, model.id).finally(() => saleStarts.delete(model.id))
+    saleStarts.set(model.id, task)
+    return task
+  }
+
+  const saleNoModel = (wanted) => ({
+    error: {
+      status: 503,
+      code: 'no_model_running',
+      message: wanted
+        ? '模型 ' + wanted + ' 还没启动；等卖家启动，或开启「按需启动」'
+        : '名下的模型都还没启动',
+    },
+  })
+
+  /** Resolving may load a model, so this is async: the answer waits for it. */
+  const salePick = async (state, entry, wanted) => {
+    pruneRunning()
     const live = state.models.filter((m) => running.has(m.id))
     const named = (m) => [m.id, m.name, 'local/' + m.id, 'local/' + m.name].includes(wanted)
-    if (wanted) {
-      const target = live.find(named)
-      if (!target) return { error: { status: 404, code: 'model_not_found', message: '没有在跑的模型 ' + wanted } }
-      if (!saleAllowed(entry, target)) return { error: { status: 403, code: 'model_not_allowed', message: '这个密钥不能调用 ' + wanted } }
-      return { model: target }
+    if (!wanted) {
+      const allowed = live.filter((m) => saleAllowed(entry, m))
+      if (!allowed.length) return saleNoModel('')
+      return { model: allowed[0] }
     }
-    const allowed = live.filter((m) => saleAllowed(entry, m))
-    if (!allowed.length) return { error: { status: 503, code: 'no_model_running', message: '名下的模型都还没启动' } }
-    return { model: allowed[0] }
+    const hot = live.find(named)
+    if (hot) {
+      if (!saleAllowed(entry, hot)) return { error: { status: 403, code: 'model_not_allowed', message: '这个密钥不能调用 ' + wanted } }
+      return { model: hot }
+    }
+    const cold = state.models.find(named)
+    if (!cold) return { error: { status: 404, code: 'model_not_found', message: '没有这个模型 ' + wanted } }
+    if (!saleAllowed(entry, cold)) return { error: { status: 403, code: 'model_not_allowed', message: '这个密钥不能调用 ' + wanted } }
+    if (!saleAutoStartOn(state)) return saleNoModel(wanted)
+    // Loading one model displaces whichever is running: fine for one seller
+    // clicking buttons, wrong to do under a live customer's stream.
+    if (running.size) {
+      return {
+        error: {
+          status: 503,
+          code: 'gpu_busy',
+          message: '已有模型在用显卡，无法按需启动 ' + wanted + '；等它空闲或由卖家切换',
+        },
+      }
+    }
+    const started = await saleStartModel(state, cold)
+    if (!started.ok) {
+      return { error: { status: 503, code: 'model_start_failed', message: '按需启动失败：' + (started.error ?? '未知原因') } }
+    }
+    return { model: state.models.find((m) => m.id === cold.id) ?? cold }
+  }
+
+  /** Rate-limit state as headers: a client can back off without guessing. */
+  const saleRateHeaders = (res, rate) => {
+    if (!rate) return
+    res.setHeader('x-ratelimit-limit', String(rate.limit))
+    res.setHeader('x-ratelimit-remaining', String(rate.remaining))
+    res.setHeader('x-ratelimit-reset', String(Math.max(0, Math.ceil(rate.resetMs / 1000))))
   }
 
   const saleSend = (res, status, payload) => {
@@ -1826,10 +2480,19 @@ export function apply(ctx, config = {}) {
     res.end(body)
   }
 
-  const saleError = (res, failure) => saleSend(res, failure.status, { error: { type: 'invalid_request_error', code: failure.code, message: failure.message } })
+  const saleError = (res, failure) => {
+    if (failure.retryAfter) res.setHeader('retry-after', String(failure.retryAfter))
+    saleSend(res, failure.status, { error: { type: 'invalid_request_error', code: failure.code, message: failure.message } })
+  }
 
   /** Count what a finished response cost, from its usage block or by estimate. */
-  const saleSettle = (digest, requestBody, captured) => {
+  const saleSettle = (digest, requestBody, captured, stream = false, extra = {}) => {
+    let model = ''
+    try {
+      model = String(JSON.parse(requestBody)?.model ?? '')
+    } catch {
+      /* a body that is not JSON still gets billed by estimate */
+    }
     let promptTokens = 0
     let completionTokens = 0
     const usage = [...String(captured).matchAll(/"usage"\s*:\s*(\{[^{}]*\})/g)].pop()
@@ -1846,7 +2509,7 @@ export function apply(ctx, config = {}) {
       promptTokens = estimateTokens(requestBody)
       completionTokens = estimateTokens(captured)
     }
-    saleBump(digest, promptTokens, completionTokens)
+    return saleCharge(digest, promptTokens, completionTokens, { model, stream, aborted: Boolean(extra.aborted) })
   }
 
   const saleForward = (req, res, url, auth, requestBody, target) => {
@@ -1856,26 +2519,112 @@ export function apply(ctx, config = {}) {
     const upstream = httpRequest(
       { host: '127.0.0.1', port: target.port, path: url.pathname + url.search, method: 'POST', headers },
       (up) => {
-        res.writeHead(up.statusCode ?? 502, {
-          'content-type': String(up.headers['content-type'] ?? 'application/json'),
-          'cache-control': 'no-cache',
-        })
-        let captured = ''
+        const type = String(up.headers['content-type'] ?? 'application/json')
+        const streaming = /text\/event-stream/i.test(type)
+
+        // A stream cannot carry the price in a header: it is written before the
+        // last token exists. Pass it straight through and settle at the end.
+        if (streaming) {
+          res.writeHead(up.statusCode ?? 502, { 'content-type': type, 'cache-control': 'no-cache' })
+          let captured = ''
+          let settled = false
+          let aborted = false
+          const settleOnce = () => {
+            if (settled) return
+            settled = true
+            if ((up.statusCode ?? 500) < 400) saleSettle(auth.digest, requestBody, captured, true, { aborted })
+          }
+          // A customer who hangs up does not stop the model by itself: without
+          // this the GPU keeps generating and the key is charged for an answer
+          // nobody received. Abort upstream and bill only what was delivered.
+          const hangUp = () => {
+            if (res.writableEnded) return
+            aborted = true
+            up.destroy()
+            settleOnce()
+          }
+          res.on('close', hangUp)
+          req.on('aborted', hangUp)
+          if (res.destroyed) hangUp()
+          up.on('data', (chunk) => {
+            if (captured.length < 512 * 1024) captured += chunk.toString('utf8')
+            if (!res.writableEnded) res.write(chunk)
+          })
+          up.on('end', () => {
+            if (!res.writableEnded) res.end()
+            settleOnce()
+          })
+          up.on('error', () => {
+            if (!res.writableEnded) res.end()
+            settleOnce()
+          })
+          return
+        }
+
+        // Buffered, so the response can state what it cost and the balance left.
+        const chunks = []
+        let size = 0
+        let gone = false
+        // Both signals matter: 'close' covers a socket that went away, while
+        // 'aborted' catches a request torn down mid-flight.
+        const drop = () => {
+          if (res.writableEnded) return
+          gone = true
+          up.destroy()
+        }
+        res.on('close', drop)
+        req.on('aborted', drop)
+        // A hangup can arrive before this point (a slow body read is enough) and
+        // a missed event never fires again, so look at the response socket too.
+        // Only `res`: an incoming request marks itself destroyed once its body is
+        // consumed, and treating that as a hangup would drop every normal call.
+        if (res.destroyed) drop()
         up.on('data', (chunk) => {
-          // 512 KiB is enough for any usage block, and keeps a long stream cheap.
-          if (captured.length < 512 * 1024) captured += chunk.toString('utf8')
-          res.write(chunk)
+          size += chunk.length
+          if (size <= 16 * 1024 * 1024) chunks.push(chunk)
         })
         up.on('end', () => {
-          res.end()
-          // A rejected call was not a served one: only 2xx counts against the
-          // customer's usage.
-          if ((up.statusCode ?? 500) < 400) saleSettle(auth.digest, requestBody, captured)
+          // Nobody is listening any more: the answer was never delivered, so it
+          // is not billed. Settling would charge for a body that was dropped.
+          if (gone) return
+          const body = Buffer.concat(chunks)
+          // llama-server rejecting the plugin's own key is a seller-side
+          // misconfiguration; passing the 401 through blames the customer.
+          if (up.statusCode === 401) {
+            return saleSend(res, 502, {
+              error: {
+                type: 'api_error',
+                code: 'upstream_auth',
+                message: '本机 llama-server 拒绝了插件持有的密钥（卖家侧配置问题），不是你的密钥问题',
+              },
+            })
+          }
+          // A rejected call was not a served one: only 2xx counts as usage.
+          const billed = (up.statusCode ?? 500) < 400
+            ? saleSettle(auth.digest, requestBody, body.toString('utf8'))
+            : { credits: 0, balance: null }
+          const out = { 'content-type': type, 'cache-control': 'no-cache', 'x-sale-credits': String(billed.credits ?? 0) }
+          if (billed?.balance != null) out['x-sale-balance'] = String(billed.balance)
+          res.writeHead(up.statusCode ?? 502, out)
+          res.end(body)
         })
-        up.on('error', () => res.end())
+        up.on('error', () => {
+          if (gone || res.writableEnded) return
+          if (!res.headersSent) saleSend(res, 502, { error: { type: 'api_error', code: 'upstream_failed', message: '转发中断' } })
+          else res.end()
+        })
       },
     )
+    // A wedged model would otherwise hold the customer's socket open forever.
+    const timeoutMs = Number(cfg.saleTimeoutMs ?? 300000)
+    upstream.setTimeout(timeoutMs, () => {
+      if (!res.writableEnded && !res.headersSent) {
+        saleSend(res, 504, { error: { type: 'api_error', code: 'upstream_timeout', message: '上游 ' + timeoutMs + 'ms 内没有响应' } })
+      }
+      upstream.destroy()
+    })
     upstream.on('error', (error) => {
+      if (res.writableEnded) return
       if (!res.headersSent) saleSend(res, 502, { error: { type: 'api_error', code: 'upstream_failed', message: '转发失败：' + error.message } })
       else res.end()
     })
@@ -1892,20 +2641,139 @@ export function apply(ctx, config = {}) {
       return
     }
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-    const auth = saleAuthorize(req)
+    if (req.method === 'GET' && (url.pathname === '/account' || url.pathname === '/v1/account')) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' })
+      res.end(saleAccountPage(load()))
+      return
+    }
+    // Liveness for reverse proxies and customers: no key, no secrets — just
+    // whether the proxy is up and whether anything is actually servable.
+    if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/v1/health')) {
+      const state = load()
+      const live = state.models.filter((m) => running.has(m.id))
+      saleSend(res, 200, {
+        ok: true,
+        service: 'dsh-local-models-sale',
+        status: live.length ? 'ok' : 'degraded',
+        models: { total: state.models.length, ready: live.length },
+        inflight: [...saleInflight.values()].reduce((sum, n) => sum + n, 0),
+        uptime_seconds: Math.floor(process.uptime()),
+      })
+      return
+    }
+
+    // A browser pointed at the sale port should see the offer, not a 404.
+    if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+      const page = saleLanding(load())
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' })
+      res.end(page)
+      return
+    }
+    // Self-service trials live before any authorisation: the caller has no key
+    // yet, which is the whole point of the route.
+    if (url.pathname === '/v1/trial' || url.pathname === '/trial') {
+      void saleTrialRoute(req, res)
+      return
+    }
+    const meRoute = req.method === 'GET' && (url.pathname === '/v1/me' || url.pathname === '/me')
+    // Reading the catalog is not a call: it must not eat the customer's
+    // minute, or a client that lists models before each request throttles
+    // itself out of business.
+    const catalogRoute = req.method === 'GET' && (url.pathname === '/v1/models' || url.pathname === '/models' || url.pathname.startsWith('/v1/models/'))
+    // Same as /v1/me: a customer who cannot pay still has to be able to read
+    // the bill that explains why.
+    const statementRoute = req.method === 'GET' && (url.pathname === '/v1/statement' || url.pathname === '/statement')
+    const auth = saleAuthorize(req, meRoute || catalogRoute || statementRoute)
+    saleRateHeaders(res, auth.rate)
     if (auth.error) return saleError(res, auth.error)
 
-    if (req.method === 'GET' && (url.pathname === '/v1/models' || url.pathname === '/models')) {
-      const live = auth.state.models.filter((m) => running.has(m.id) && saleAllowed(auth.entry, m))
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+    // Hold one slot for the whole life of the response. 'close' fires for a
+    // finished body and for a hung-up client alike, so the slot cannot leak —
+    // unlike a decrement in the settle path, which an abort could skip.
+    if (!meRoute && !catalogRoute && !statementRoute) {
+      const digest = auth.digest
+      saleInflight.set(digest, (saleInflight.get(digest) ?? 0) + 1)
+      res.on('close', () => {
+        const left = (saleInflight.get(digest) ?? 1) - 1
+        if (left > 0) saleInflight.set(digest, left)
+        else saleInflight.delete(digest)
+      })
+    }
+
+    if (meRoute) {
+      const view = saleView(auth.entry)
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache' })
       res.end(JSON.stringify({
-        object: 'list',
-        data: live.map((m) => ({ id: 'local/' + m.id, object: 'model', created: 0, owned_by: 'local-models' })),
+        object: 'account',
+        key: view.prefix + '…',
+        label: view.label,
+        credits: view.credits,
+        rpm: view.rpm,
+        concurrency: view.concurrency,
+        inflight: view.inflight,
+        requests: view.requests,
+        prompt_tokens: view.promptTokens,
+        completion_tokens: view.completionTokens,
+        last_cost: view.lastCost,
+        // Caps are reported next to the counters they measure, so a client can
+        // tell "out of balance" from "out of today's quota" without docs.
+        quota: view.quota,
+        spent: view.spent,
+        daily_quota: view.dailyQuota,
+        daily_spent: view.dailySpent,
+        daily_day: view.dailyDay,
+        models: view.models,
+        // The key's own price first: a client showing cost must show what
+        // this key is actually charged, not the shop default.
+        pricing: saleKeyPrice(auth.entry, auth.state),
+        pricing_default: salePrice(auth.state),
+        // Where to send money, straight from the seller's own note.
+        topup_note: topupNoteOf(auth.state),
       }))
       return
     }
 
-    if (req.method !== 'POST' || !/^\/v1\/(chat\/completions|completions|embeddings|responses)$/.test(url.pathname)) {
+    // Customers can pull their own statement: the same text the seller sees.
+    if (req.method === 'GET' && (url.pathname === '/v1/statement' || url.pathname === '/statement')) {
+      const built = saleStatementFor(auth.state, auth.entry)
+      res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'no-cache' })
+      res.end(built.statement)
+      return
+    }
+
+    const price = saleKeyPrice(auth.entry, auth.state)
+    const saleEntry = (m) => ({
+      id: 'local/' + m.id,
+      object: 'model',
+      created: 0,
+      owned_by: 'local-models',
+      // A stopped model is still on offer; the customer just cannot call it yet.
+      ready: running.has(m.id),
+      name: m.name,
+      // Credits per million tokens, as billed to this key.
+      input_credits_per_m: price.input,
+      output_credits_per_m: price.output,
+    })
+
+    if (req.method === 'GET' && (url.pathname === '/v1/models' || url.pathname === '/models')) {
+      const offered = auth.state.models.filter((m) => saleAllowed(auth.entry, m))
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify({ object: 'list', data: offered.map(saleEntry) }))
+      return
+    }
+
+    const oneModel = req.method === 'GET' ? /^\/v1\/models\/(.+)$/.exec(url.pathname) : null
+    if (oneModel) {
+      const wanted = decodeURIComponent(oneModel[1])
+      const match = auth.state.models.find((m) => [m.id, m.name, 'local/' + m.id, 'local/' + m.name].includes(wanted))
+      if (!match) return saleError(res, { status: 404, code: 'model_not_found', message: '没有这个模型 ' + wanted })
+      if (!saleAllowed(auth.entry, match)) return saleError(res, { status: 403, code: 'model_not_allowed', message: '这个密钥不能调用 ' + wanted })
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify(saleEntry(match)))
+      return
+    }
+
+    if (req.method !== 'POST' || !saleRouteOf(url.pathname)) {
       return saleError(res, { status: 404, code: 'unknown_route', message: '不支持的路径 ' + url.pathname })
     }
 
@@ -1915,14 +2783,16 @@ export function apply(ctx, config = {}) {
     req.on('data', (chunk) => {
       if (stopped) return
       size += chunk.length
-      if (size > 8 * 1024 * 1024) {
+      // Matches what a reverse proxy is told to allow; a smaller cap here would
+      // reject requests the proxy happily accepted.
+      if (size > Number(cfg.saleMaxBodyMb ?? 32) * 1024 * 1024) {
         stopped = true
-        saleError(res, { status: 413, code: 'too_large', message: '请求体超过 8 MB' })
+        saleError(res, { status: 413, code: 'too_large', message: '请求体超过 ' + Number(cfg.saleMaxBodyMb ?? 32) + ' MB' })
         return
       }
       chunks.push(chunk)
     })
-    req.on('end', () => {
+    req.on('end', async () => {
       if (stopped) return
       const requestBody = Buffer.concat(chunks).toString('utf8')
       let payload = {}
@@ -1931,7 +2801,7 @@ export function apply(ctx, config = {}) {
       } catch {
         return saleError(res, { status: 400, code: 'bad_json', message: '请求体不是 JSON' })
       }
-      const picked = salePick(auth.state, auth.entry, typeof payload.model === 'string' ? payload.model : '')
+      const picked = await salePick(auth.state, auth.entry, typeof payload.model === 'string' ? payload.model : '')
       if (picked.error) return saleError(res, picked.error)
       saleForward(req, res, url, auth, requestBody, picked.model)
     })
@@ -1940,11 +2810,13 @@ export function apply(ctx, config = {}) {
   const ensureSaleServer = () =>
     new Promise((resolve) => {
       if (saleServer) return resolve({ ok: true, port: saleServer.address()?.port ?? cfg.salePort })
-      const server = createServer(saleHandler)
+      const tls = saleTlsOptions()
+      const server = tls ? createTlsServer(tls, saleHandler) : createServer(saleHandler)
       server.on('error', (error) => resolve({ ok: false, error: '端口 ' + cfg.salePort + ' 无法监听：' + error.message }))
       server.listen(cfg.salePort, '0.0.0.0', () => {
         saleServer = server
-        resolve({ ok: true, port: cfg.salePort })
+        saleTlsActive = Boolean(tls)
+        resolve({ ok: true, port: cfg.salePort, tls: saleTlsActive, tlsError: saleTlsError || undefined })
       })
     })
 
@@ -1959,12 +2831,215 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  const saleState = () => ({
-    enabled: Boolean(saleServer),
-    port: saleServer?.address()?.port ?? cfg.salePort,
-    urls: saleAddresses(),
-    keys: saleKeys(load()).map(saleView),
-  })
+  /**
+   * Public trial endpoint. GET describes the offer, POST hands out one key.
+   * Abuse control is two-sided: one key per email ever, one per address per
+   * window — an email alone is free to invent, an address is not.
+   */
+  /**
+   * A page at the root of the sale port, so a customer who pastes the address
+   * into a browser gets the price list and the trial command instead of a 404.
+   */
+  const saleLanding = (state) => {
+    const esc = (value) => String(value ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch])
+    const trial = trialCfg(state)
+    const price = salePrice(state)
+    const base = (state.salePublicUrl || cfg.salePublicUrl || saleAddresses()[0] || '').replace(/\/v1$/, '')
+    const rows = state.models
+      .map((m) => `<tr><td><code>local/${esc(m.id)}</code></td><td>${esc(m.name)}</td><td>${running.has(m.id) ? '在跑' : '已停止'}</td><td>${esc(price.input)} / ${esc(price.output)}</td></tr>`)
+      .join('')
+    return [
+      '<!doctype html><meta charset="utf-8"><title>Lain42 本地模型 API</title>',
+      '<style>body{font:15px/1.6 system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;color:#111}',
+      'code,pre{background:#f4f4f5;border-radius:6px}pre{padding:12px;overflow:auto}table{border-collapse:collapse;width:100%}',
+      'td,th{border-bottom:1px solid #e4e4e7;padding:6px 8px;text-align:left}</style>',
+      '<h1>本地模型 API</h1>',
+      `<p>OpenAI 兼容接口，按积分计费（1 元 = 10 积分）。输入 ${esc(price.input)} / 输出 ${esc(price.output)} 积分每百万 token。</p>`,
+      `<p>Base URL：<code>${esc(base)}/v1</code></p>`,
+      '<pre>curl ' + esc(base) + '/v1/chat/completions \\',
+      '  -H "Authorization: Bearer sk-..." -H "content-type: application/json" \\',
+      '  -d \'{"model":"local/MODEL","messages":[{"role":"user","content":"你好"}]}\'</pre>',
+      '<h2>在售模型</h2><table><tr><th>id</th><th>名称</th><th>状态</th><th>输入 / 输出（积分每百万 token）</th></tr>' + rows + '</table>',
+      trial.enabled
+        ? `<h2>免费试用</h2><p>每把密钥送 ${esc(trial.credits)} 积分，日上限 ${esc(trial.dailyQuota)}，${esc(trial.rpm)} 次/分。</p>`
+          + `<pre>curl -X POST ${esc(base)}/v1/trial -H 'content-type: application/json' -d '{"email":"you@example.com"}'</pre>`
+        : '',
+      '<h2>余额与自助服务</h2>',
+      `<p>带同一把密钥调用 <code>GET /v1/me</code> 可查余额、额度、累计用量和这把密钥的价格；<code>GET /v1/statement</code> 返回 Markdown 对账单。不想写代码就打开 <a href="/account">/account</a>，粘一下密钥即可。</p>`,
+      '<h2>服务说明</h2>',
+      '<ul>',
+      '  <li>模型跑在本机显卡上，同一时刻只处理一个请求：多出来的请求在模型侧排队，不会丢。</li>',
+      '  <li>卖家可以给每把密钥设并发上限，超出的请求立刻返回 <code>429 too_many_inflight</code>（带 <code>retry-after</code>），这样别人的对话不会被你的批处理堵住。</li>',
+      '  <li>流式与非流式都支持；非流式响应头 <code>x-lain42-credits</code> 是本次花费、<code>x-lain42-balance</code> 是剩余额度。</li>',
+      '  <li>中途断开连接不计费：已经吐出的 token 才计价，没人看的回答不烧钱。</li>',
+      '  <li>不计量（没设余额）的密钥不扣费；本分钟剩余次数在 <code>x-ratelimit-*</code> 响应头里。</li>',
+      '</ul>',
+      '<h2>错误码</h2>',
+      '<table><tr><th>code</th><th>HTTP</th><th>含义</th></tr>' +
+        '<tr><td><code>missing_key</code> / <code>invalid_key</code></td><td>401</td><td>没带密钥，或密钥已停用</td></tr>' +
+        '<tr><td><code>insufficient_credits</code></td><td>402</td><td>余额用完，需要充值</td></tr>' +
+        '<tr><td><code>model_not_allowed</code></td><td>403</td><td>这把密钥不能调用该模型</td></tr>' +
+        '<tr><td><code>quota_exhausted</code> / <code>daily_quota_exhausted</code></td><td>403</td><td>周期或今日额度用完</td></tr>' +
+        '<tr><td><code>model_not_found</code></td><td>404</td><td>模型不存在或没在跑</td></tr>' +
+        '<tr><td><code>too_large</code></td><td>413</td><td>请求体超过卖家设定的上限</td></tr>' +
+        '<tr><td><code>rate_limited</code> / <code>too_many_inflight</code></td><td>429</td><td>超出每分钟次数或在途请求上限</td></tr>' +
+        '<tr><td><code>upstream_timeout</code></td><td>504</td><td>模型在超时时间内没有回应</td></tr>' +
+        '<tr><td><code>upstream_auth</code></td><td>502</td><td>本机模型拒绝了插件持有的密钥（卖家侧问题，不是你的密钥）</td></tr>' +
+      '</table>',
+    ].join('\n')
+  }
+
+  /**
+   * A page where a customer pastes their key and sees the balance without
+   * writing any code. The key stays in the browser: it is only used for a
+   * same-origin fetch to /v1/me.
+   */
+  const saleAccountPage = (state = {}) => [
+    '<!doctype html><meta charset="utf-8"><title>我的额度 · Lain42</title>',
+    '<style>body{font:15px/1.6 system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 20px;color:#111}',
+    'input{width:100%;padding:8px;font:inherit;border:1px solid #d4d4d8;border-radius:6px}',
+    'button{margin-top:10px;padding:8px 16px;font:inherit;border:0;border-radius:6px;background:#18181b;color:#fff;cursor:pointer}',
+    'table{border-collapse:collapse;width:100%;margin-top:16px}td,th{border-bottom:1px solid #e4e4e7;padding:6px 8px;text-align:left}',
+    '.muted{color:#71717a}.err{color:#b91c1c}pre{background:#fafafa;border:1px solid #e4e4e7;border-radius:6px;padding:12px;overflow:auto;white-space:pre-wrap}</style>',
+    '<h1>我的额度</h1><p class="muted">粘贴你的 <code>sk-</code> 密钥，只在本页内存里用，不会发往别处。</p>',
+    topupNoteOf(state) ? `<p><strong>充值方式：</strong>${topupNoteOf(state).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])}</p>` : '',
+    '<input id="key" placeholder="sk-..." autocomplete="off">',
+    '<button id="go">查询</button> <button id="stmt">对账单</button><div id="out"></div>',
+    '<script>',
+    'const out = document.getElementById("out")',
+    'document.getElementById("go").onclick = async () => {',
+    '  const key = document.getElementById("key").value.trim()',
+    '  if (!key) return',
+    '  out.innerHTML = "<p class=muted>查询中…</p>"',
+    '  try {',
+    '    const res = await fetch("/v1/me", { headers: { authorization: "Bearer " + key } })',
+    '    const data = await res.json()',
+    '    if (!res.ok) { out.innerHTML = `<p class=err>${data.error || res.status}</p>`; return }',
+    '    const fmt = (v) => (v === null || v === undefined ? "不限" : Number(v).toFixed(6))',
+    '    out.innerHTML = "<table>" + [',
+    '      ["客户", data.label], ["余额", fmt(data.credits)], ["周期额度", fmt(data.quota)], ["本周期已用", fmt(data.spent)],',
+    '      ["日额度", fmt(data.daily_quota)], ["今日已用", fmt(data.daily_spent)], ["每分钟上限", data.rpm || "不限"],',
+    '      ["累计调用", data.requests], ["tokens 入/出", (data.tokens || [0, 0]).join(" / ")],',
+    '      ["充值方式", data.topup_note || "-"],',
+    '    ].map(([k, v]) => `<tr><th>${k}</th><td>${v === null || v === undefined ? "-" : v}</td></tr>`).join("") + "</table>"',
+    '  } catch (error) { out.innerHTML = `<p class=err>${error.message}</p>` }',
+    '}',
+    // Same builder as the seller's panel: whatever the customer reads here is
+    // exactly what the seller would hand over.
+    'document.getElementById("stmt").onclick = async () => {',
+    '  const key = document.getElementById("key").value.trim()',
+    '  if (!key) return',
+    '  out.innerHTML = "<p class=muted>取对账单…</p>"',
+    '  try {',
+    '    const res = await fetch("/v1/statement", { headers: { authorization: "Bearer " + key } })',
+    '    const text = await res.text()',
+    '    out.innerHTML = res.ok ? `<pre>${text.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c])}</pre>` : `<p class=err>${text}</p>`',
+    '  } catch (error) { out.innerHTML = `<p class=err>${error.message}</p>` }',
+    '}',
+    '</script>',
+  ].join('\n')
+
+  const trialCfg = (state) => {
+    const saved = state.saleTrial && typeof state.saleTrial === 'object' ? state.saleTrial : {}
+    return {
+      enabled: Boolean(saved.enabled ?? cfg.saleTrial),
+      credits: Number(saved.credits ?? cfg.saleTrialCredits ?? 0.5),
+      dailyQuota: Number(saved.dailyQuota ?? cfg.saleTrialDaily ?? 0.1),
+      rpm: Number(saved.rpm ?? cfg.saleTrialRpm ?? 5),
+      perIpMs: Number(saved.perIpMs ?? cfg.saleTrialPerIpMs ?? 86400000),
+    }
+  }
+
+  const saleTrialRoute = async (req, res) => {
+    try {
+      const state = load()
+      const trial = trialCfg(state)
+      const offer = {
+        object: 'trial',
+        enabled: trial.enabled,
+        credits: trial.credits,
+        daily_quota: trial.dailyQuota,
+        rpm: trial.rpm,
+        models: state.models.map((m) => ({ id: 'local/' + m.id, ready: running.has(m.id) })),
+        note: 'POST {"email":"you@example.com"} 领取一次性试用密钥；未开启时返回 403。',
+      }
+      if (req.method === 'GET') return saleSend(res, 200, offer)
+      if (req.method !== 'POST') {
+        return saleError(res, { status: 405, code: 'method_not_allowed', message: 'GET 看试用信息，POST 领取密钥' })
+      }
+      if (!trial.enabled) return saleError(res, { status: 403, code: 'trial_disabled', message: '这个站点没有开放试用密钥' })
+      let body = {}
+      try {
+        body = JSON.parse((await readBody(req, 16 * 1024)) || '{}')
+      } catch {
+        return saleError(res, { status: 400, code: 'bad_json', message: '请求体要是 JSON，例如 {"email":"you@example.com"}' })
+      }
+      const email = String(body?.email ?? '').trim()
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return saleError(res, { status: 400, code: 'bad_email', message: '请填写邮箱，例如 you@example.com' })
+      }
+      const ip = saleClientIp(req)
+      // Only the digest is kept: a trial list is not a mailing list.
+      const emailKey = trialEmailKey(email)
+      const trials = Array.isArray(state.saleTrials) ? state.saleTrials : (state.saleTrials = [])
+      const blocked = trialBlocked(trials, ip, emailKey, Date.now(), trial.perIpMs)
+      if (blocked === 'email_used') return saleError(res, { status: 409, code: 'trial_email_used', message: '这个邮箱已经领过试用密钥了' })
+      if (blocked === 'ip_used') return saleError(res, { status: 429, code: 'trial_ip_used', message: '这个地址今天已经领过试用密钥了，明天再来' })
+      const made = saleKeyMake(state, {
+        label: '试用 ' + ip,
+        credits: trial.credits,
+        dailyQuota: trial.dailyQuota,
+        rpm: trial.rpm,
+        models: [],
+      })
+      trials.push({ at: Date.now(), ip, emailKey, keyId: made.entry.id })
+      if (trials.length > 2000) state.saleTrials = trials.slice(-1000)
+      save(state)
+      const base = state.salePublicUrl || cfg.salePublicUrl || saleAddresses()[0]
+      return saleSend(res, 200, {
+        object: 'trial',
+        key: made.raw,
+        base_url: base,
+        credits: trial.credits,
+        daily_quota: trial.dailyQuota,
+        rpm: trial.rpm,
+        models: state.models.map((m) => 'local/' + m.id),
+        note: '密钥只显示这一次；余额用完或日额度用完后失效。',
+      })
+    } catch (error) {
+      return saleError(res, { status: 500, code: 'trial_failed', message: String(error?.message ?? error) })
+    }
+  }
+
+  const saleState = () => {
+    const state = load()
+    return {
+      enabled: Boolean(saleServer),
+      port: saleServer?.address()?.port ?? cfg.salePort,
+      urls: saleAddresses(),
+      tls: saleTlsActive,
+      tlsError: saleTlsError,
+      // What customers should dial: a reverse-proxied https origin when the
+      // seller set one, the LAN addresses otherwise.
+      publicUrl: state.salePublicUrl || cfg.salePublicUrl || '',
+      pricing: salePrice(state),
+      topupNote: state.saleTopupNote ?? cfg.saleTopupNote ?? '',
+      autoStart: saleAutoStartOn(state),
+      keys: saleKeys(state).map(saleView),
+      topups: (Array.isArray(state.saleTopups) ? state.saleTopups : []).slice(-20).reverse(),
+      // What /v1/models will answer, so the panel can show the same list.
+      catalog: state.models.map((m) => ({ id: 'local/' + m.id, name: m.name, ready: running.has(m.id) })),
+      trial: {
+        ...trialCfg(state),
+        issued: Array.isArray(state.saleTrials) ? state.saleTrials.length : 0,
+        recent: (Array.isArray(state.saleTrials) ? state.saleTrials : []).slice(-20).reverse().map((row) => ({
+          at: row.at,
+          ip: row.ip,
+          keyId: row.keyId,
+        })),
+      },
+    }
+  }
 
   // ---- relay / provider onboarding ------------------------------------
 
@@ -2511,7 +3586,7 @@ export function apply(ctx, config = {}) {
         if (typeof args.alias !== 'string' || !args.alias) {
           return { ok: false, error: 'alias required' }
         }
-        return downloadModel(args.alias)
+        return downloadModel(args.alias, Number(args.mirror) || 0)
 
       case 'connect':
         return connectProvider(args)
@@ -2534,6 +3609,7 @@ export function apply(ctx, config = {}) {
           repo: args.repo,
           file: args.file,
           bytes: Number(args.bytes) || 0,
+          mirror: Number(args.mirror) || 0,
         })
 
       case 'downloadCancel': {
@@ -2987,6 +4063,17 @@ export function apply(ctx, config = {}) {
       }
 
       // ---- selling: customer keys and the proxy that enforces them ----
+      // The address printed in the customer hand-out is not always the one the
+      // socket listens on (TLS terminator in front), so keep it explicit.
+      case 'salePublic': {
+        const state = load()
+        const raw = String(args.url ?? '').trim().replace(/\/+$/, '')
+        if (raw && !/^https?:\/\/[^\s]+$/i.test(raw)) return { ok: false, error: '对外地址要以 http:// 或 https:// 开头' }
+        state.salePublicUrl = raw
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
+
       case 'sale':
         return { ok: true, sale: saleState() }
 
@@ -3006,28 +4093,11 @@ export function apply(ctx, config = {}) {
 
       case 'saleKeyCreate': {
         const state = load()
-        const keys = saleKeys(state)
-        const raw = 'sk-' + randomBytes(18).toString('base64url')
-        const entry = {
-          id: 'k_' + randomUUID(),
-          label: typeof args.label === 'string' && args.label.trim() ? args.label.trim() : '客户 ' + (keys.length + 1),
-          prefix: raw.slice(0, 10),
-          hash: saleHash(raw),
-          models: Array.isArray(args.models)
-            ? args.models.filter((name) => typeof name === 'string' && name.trim()).map((name) => name.trim())
-            : [],
-          createdAt: new Date().toISOString(),
-          disabled: false,
-          requests: 0,
-          promptTokens: 0,
-          completionTokens: 0,
-        }
-        keys.push(entry)
+        const made = saleKeyMake(state, args)
         save(state)
         // The plaintext key leaves exactly once: only its hash is stored.
-        return { ok: true, key: raw, entry: saleView(entry), sale: saleState() }
+        return { ok: true, key: made.raw, entry: saleView(made.entry), sale: saleState() }
       }
-
       case 'saleKeyDelete':
       case 'saleKeyToggle': {
         const state = load()
@@ -3036,6 +4106,251 @@ export function apply(ctx, config = {}) {
         if (index < 0) return { ok: false, error: '找不到这个密钥' }
         if (op === 'saleKeyDelete') keys.splice(index, 1)
         else keys[index].disabled = Boolean(args.disabled)
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
+
+      // Top up (or claw back, with a negative amount) a metered key.
+      // Every movement leaves a row: at settlement time the question is always
+      // "who paid what", and a bare balance cannot answer it.
+      case 'saleKeyCredit': {
+        const state = load()
+        const entry = saleKeys(state).find((k) => k.id === args.id)
+        if (!entry) return { ok: false, error: '找不到这个密钥' }
+        const delta = Number(args.add)
+        if (!Number.isFinite(delta) || delta === 0) return { ok: false, error: '充值金额必须是非零数字' }
+        entry.credits = Number((Number(entry.credits ?? 0) + delta).toFixed(6))
+        const topups = Array.isArray(state.saleTopups) ? state.saleTopups : []
+        topups.push({
+          at: new Date().toISOString(),
+          keyId: entry.id,
+          label: entry.label ?? '',
+          credits: delta,
+          balance: entry.credits,
+          note: String(args.note ?? '').slice(0, 120),
+        })
+        // Keep the tail only: this is an audit trail, not a database.
+        state.saleTopups = topups.slice(-500)
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
+
+      // A statement a seller can paste into a chat: what the customer paid,
+      // what they used, and what is left. The three numbers must add up.
+      case 'saleStatement': {
+        const state = load()
+        const entry = saleKeys(state).find((k) => k.id === args.id)
+        if (!entry) return { ok: false, error: '找不到这个密钥' }
+        const built = saleStatementFor(state, entry)
+        return { ok: true, ...built }
+      }
+
+      // The invoice trail: newest calls first, optionally one key only.
+      case 'saleLedger': {
+        const limit = Math.min(Math.max(Number(args.limit) || 50, 1), 500)
+        const only = typeof args.id === 'string' ? args.id : ''
+        const rows = saleLedgerRows().filter((item) => !only || item.keyId === only)
+        return { ok: true, entries: rows.slice(-limit).reverse(), total: rows.length }
+      }
+
+      // Seller's daily report: the panel's overview, answered from the ledger.
+      case 'saleReport': {
+        const rows = saleLedgerRows()
+        const empty = { today: { calls: 0, credits: 0, tokens: 0 }, days: [], top: [], total: { calls: 0, credits: 0 } }
+        if (!rows.length) return { ok: true, report: empty }
+        const byDay = new Map()
+        const byKey = new Map()
+        const total = { calls: 0, credits: 0 }
+        const pad = (n) => String(n).padStart(2, '0')
+        const dayOf = (iso) => {
+          const at = new Date(iso)
+          if (Number.isNaN(at.getTime())) return 'unknown'
+          return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`
+        }
+        for (const item of rows) {
+          const credits = Number(item.credits ?? 0)
+          const tokens = Number(item.promptTokens ?? 0) + Number(item.completionTokens ?? 0)
+          const day = dayOf(item.at)
+          const bucket = byDay.get(day) ?? { date: day, calls: 0, credits: 0, tokens: 0 }
+          bucket.calls += 1
+          bucket.credits = Number((bucket.credits + credits).toFixed(6))
+          bucket.tokens += tokens
+          byDay.set(day, bucket)
+          const key = byKey.get(item.keyId ?? '?') ?? {
+            keyId: item.keyId ?? '?',
+            label: item.label || item.prefix || '未命名',
+            prefix: item.prefix ?? '',
+            calls: 0,
+            credits: 0,
+            // Per-day spend, so the panel can draw a trend instead of a total.
+            days: new Map(),
+          }
+          key.calls += 1
+          key.credits = Number((key.credits + credits).toFixed(6))
+          key.days.set(day, Number(((key.days.get(day) ?? 0) + credits).toFixed(6)))
+          byKey.set(key.keyId, key)
+          total.calls += 1
+          total.credits = Number((total.credits + credits).toFixed(6))
+        }
+        const todayKey = dayOf(new Date().toISOString())
+        const todayBucket = byDay.get(todayKey) ?? { calls: 0, credits: 0, tokens: 0 }
+        return {
+          ok: true,
+          report: {
+            today: { calls: todayBucket.calls, credits: todayBucket.credits, tokens: todayBucket.tokens },
+            days: [...byDay.values()].sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 14),
+            top: [...byKey.values()]
+              .sort((a, b) => b.credits - a.credits)
+              .slice(0, 5)
+              .map(({ days, ...rest }) => ({
+                ...rest,
+                days: [...days.entries()].map(([date, credits]) => ({ date, credits })).sort((a, b) => (a.date < b.date ? -1 : 1)),
+              })),
+            total,
+          },
+        }
+      }
+
+      // Finance wants a file, not a screenshot: the ledger as CSV.
+      case 'saleExport': {
+        const columns = ['at', 'label', 'prefix', 'model', 'promptTokens', 'completionTokens', 'credits', 'balance', 'stream']
+        const quote = (value) => {
+          const text = value == null ? '' : String(value)
+          return /[",\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text
+        }
+        const rows = saleLedgerRows()
+        const csv = [columns.join(','), ...rows.map((row) => columns.map((name) => quote(row[name])).join(','))].join('\n')
+        return { ok: true, rows: rows.length, csv, filename: `sale-ledger-${new Date().toISOString().slice(0, 10)}.csv` }
+      }
+
+      // One file a seller can drop on a USB stick: keys, balances, top-ups and
+      // the ledger. Losing saleState is losing money, and a JSON dump is the
+      // only backup that does not need this plugin to restore.
+      case 'saleBackup': {
+        const state = load()
+        const payload = {
+          object: 'dsh-local-models-backup',
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          // Credentials are stored as sha256 hashes, never as the key itself:
+          // a backup can restore access but cannot leak a working key.
+          keys: saleKeys(state).map((key) => ({
+            id: key.id,
+            label: key.label ?? '',
+            prefix: key.prefix ?? '',
+            hash: key.hash,
+            disabled: Boolean(key.disabled),
+            requests: key.requests ?? 0,
+            promptTokens: key.promptTokens ?? 0,
+            completionTokens: key.completionTokens ?? 0,
+            credits: key.credits ?? null,
+            rpm: key.rpm ?? 0,
+            models: key.models ?? [],
+            quota: key.quota ?? null,
+            spent: key.spent ?? 0,
+            dailyQuota: key.dailyQuota ?? null,
+            dailySpent: key.dailySpent ?? 0,
+            dailyDay: key.dailyDay ?? '',
+            inputPerM: key.inputPerM ?? null,
+            outputPerM: key.outputPerM ?? null,
+            createdAt: key.createdAt ?? '',
+            lastUsedAt: key.lastUsedAt ?? '',
+          })),
+          topups: Array.isArray(state.saleTopups) ? state.saleTopups : [],
+          pricing: salePrice(state),
+          trial: trialCfg(state),
+          ledger: saleLedgerRows(),
+        }
+        const json = JSON.stringify(payload, null, 2)
+        return {
+          ok: true,
+          json,
+          filename: `dsh-local-models-backup-${new Date().toISOString().slice(0, 10)}.json`,
+          keys: payload.keys.length,
+          ledger: payload.ledger.length,
+          bytes: Buffer.byteLength(json),
+        }
+      }
+
+      // Billing-period rollover: the spend counter restarts, the balance does not.
+      case 'saleKeyReset': {
+        const state = load()
+        const entry = saleKeys(state).find((k) => k.id === args.id)
+        if (!entry) return { ok: false, error: '找不到这个密钥' }
+        entry.spent = 0
+        entry.dailySpent = 0
+        entry.dailyDay = saleDayKey()
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
+
+      // Trial offer: turn it on, price it, or forget who already took one.
+      case 'saleTrialSet':
+      case 'saleTrialReset': {
+        const state = load()
+        if (op === 'saleTrialReset') {
+          state.saleTrials = []
+          save(state)
+          return { ok: true, sale: saleState() }
+        }
+        const saved = state.saleTrial && typeof state.saleTrial === 'object' ? { ...state.saleTrial } : {}
+        const num = (value) => (value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value))
+        if ('enabled' in args) saved.enabled = Boolean(args.enabled)
+        if ('credits' in args) saved.credits = num(args.credits)
+        if ('dailyQuota' in args) saved.dailyQuota = num(args.dailyQuota)
+        if ('rpm' in args) saved.rpm = num(args.rpm)
+        state.saleTrial = saved
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
+
+      // Set or clear the caps without reissuing the key: pass null to remove.
+      case 'saleKeyQuota': {
+        const state = load()
+        const entry = saleKeys(state).find((k) => k.id === args.id)
+        if (!entry) return { ok: false, error: '找不到这个密钥' }
+        const cap = (value) => {
+          if (value == null || value === '') return null
+          const n = Number(value)
+          return Number.isFinite(n) && n > 0 ? n : null
+        }
+        if ('quota' in args) entry.quota = cap(args.quota)
+        if ('dailyQuota' in args) {
+          entry.dailyQuota = cap(args.dailyQuota)
+          entry.dailySpent = 0
+          entry.dailyDay = saleDayKey()
+        }
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
+
+      // Load a stopped model on demand for a paying call.
+      case 'saleAutoStartSet': {
+        const state = load()
+        state.saleAutoStart = Boolean(args.enabled)
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
+
+      // The sentence customers see when their balance hits zero.
+      case 'saleTopupSet': {
+        const state = load()
+        const note = String(args.note ?? '').trim()
+        if (note.length > 500) return { ok: false, error: '充值说明不要超过 500 字' }
+        state.saleTopupNote = note
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
+
+      // Global price for keys that carry no override.
+      case 'salePricing': {
+        const state = load()
+        const input = Number(args.input)
+        const output = Number(args.output)
+        if (!Number.isFinite(input) || !Number.isFinite(output) || input < 0 || output < 0) {
+          return { ok: false, error: '价格必须是两个不小于 0 的数字（积分/百万 token）' }
+        }
+        state.salePricing = { input, output }
         save(state)
         return { ok: true, sale: saleState() }
       }
@@ -3121,6 +4436,70 @@ export function apply(ctx, config = {}) {
           apiKeys: Object.fromEntries(
             state.models.map((m) => [m.id, m.apiKey ? `…${m.apiKey.slice(-4)}` : null]),
           ),
+        }
+      }
+
+      // ---- diagnostics: one request the user can paste into a bug report ----
+      case 'diagnose': {
+        pruneRunning()
+        const state = load()
+        const hardware = await detectHardware()
+        const exe = resolveServerExe(cfg, storeDir)
+        const liveIds = new Set([...running.keys()])
+        const models = state.models.map((m) => ({
+          id: m.id,
+          name: m.name,
+          path: m.path,
+          port: m.port ?? null,
+          running: liveIds.has(m.id),
+          launch: m.launch ?? null,
+          failure: launchFailures.get(m.id) ?? null,
+          providerIssue: providerIssues.get(m.id) ?? null,
+          projector: Boolean(m.mmproj),
+          hasKey: Boolean(m.apiKey),
+        }))
+        const logs = {}
+        for (const m of state.models) logs[m.id] = await tailLog(join(storeDir, `server-${m.id}.log`))
+        const sale = saleState()
+        const lines = [
+          '# dsh-local-models 诊断报告',
+          `时间：${new Date().toISOString()}`,
+          `平台：${process.platform} ${process.arch} · Node ${process.version}`,
+          `模型目录：${storeDir}`,
+          `llama-server：${exe ?? '未找到（配置 serverExe / $LLAMA_SERVER / <模型目录>/bin / PATH）'}`,
+          `硬件：${hardware.name || hardware.source} · 预算 ${Math.round((hardware.vramMiB || 0))} MiB · 后端 ${hardware.backend}`,
+          `接入模型选择器：${providerHost().ok ? '正常' : providerHost().error}`,
+          `售卖代理：${sale.enabled ? `已开启 ${sale.port}（密钥 ${sale.keys.length} 把）` : '未开启'}`,
+          '',
+          `## 模型（${models.length}）`,
+        ]
+        for (const m of models) {
+          lines.push(`- ${m.name}${m.running ? ' · 运行中' : ' · 已停止'}${m.port ? ` · 端口 ${m.port}` : ''}`)
+          lines.push(`  - 路径：${m.path}`)
+          if (m.failure) lines.push(`  - 启动参数生成失败：${m.failure}`)
+          if (m.providerIssue) lines.push(`  - 无法接入模型选择器：${m.providerIssue}`)
+          if (m.launch) lines.push(`  - 参数：ctx ${m.launch.contextSize} · kv ${m.launch.kvType} · 层 ${m.launch.gpuLayers}${m.launch.disableThinking ? ' · 思考关闭' : ''}`)
+        }
+        const steps = diagnoseNextSteps({ platform: process.platform, serverExeFound: Boolean(exe), hardware, models, provider: providerHost() })
+        lines.push('', '## 下一步', ...steps.map((step) => `- ${step}`))
+        for (const m of models) {
+          const tail = logs[m.id]
+          if (!tail) continue
+          lines.push('', `## 日志 ${m.name}`, '```', tail, '```')
+        }
+        return {
+          ok: true,
+          report: lines.join('\n'),
+          models,
+          hardware,
+          serverExe: exe ?? '',
+          storeDir,
+          platform: process.platform,
+          arch: process.arch,
+          node: process.version,
+          sale,
+          logs,
+          nextSteps: steps,
         }
       }
 

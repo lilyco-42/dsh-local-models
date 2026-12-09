@@ -188,6 +188,87 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 面板：模型列表为空时，「添加本地模型」下面多一个「一键试用（自动装运行时 + 下载 Qwen3-0.6B + 启动）」，运行中显示阶段与字节；失败显示宿主原话。
 - 实测（AMD 780M / Vulkan / 临时 DSH_HOME）：`status.provider.ok = true` → quickstart 下载 396,705,472 字节 → `stage=done「完成：模型已启动并接入模型选择器」` → `running[0].port=8500` → `/health {"status":"ok"}` → provider 只有一条 `local-m-b906275f-…`。把假 ctx 的配置编辑器换成没有 `llm-pi-ai` 行的版本后：`provider = {ok:false, error:"宿主里没有 llm-pi-ai 配置行…"}`、`providerIssues = {"m_b906275f-…":"找不到 llm-pi-ai 配置行，无法自动注册"}`。
 - 教训：后台任务的「完成」必须定义成调用方能依赖的状态（文件在盘上**且**已登记），否则任何 watcher 都会和它抢同一个写入。
+### 充值要留痕：余额回答不了「谁付了多少」
+
+- 只有一个 `credits` 数字时，月底对账只能靠记忆：客户说「我充过 30 块」，你无法反驳也无法确认。
+- 每笔 `saleKeyCredit` 现在都写一行 `{at, keyId, label, credits, balance, note}` 到 `state.saleTopups`，只保留最近 500 条——这是审计尾巴，不是数据库。
+- 面板的 `+100` / `−100` 都会带上「充值备注」输入框里的文本；负数是退款，记录里同样留痕。
+- `add: 0` 现在被拒绝（`充值金额必须是非零数字`）：一条金额为 0 的记录只会污染流水。
+- 实测：`TOPUP1 100` → `TOPUP2 -30` → 顺序 `-30,100`（新→旧）→ `PERSISTED 2` → `BALANCE 70`。
+
+### 状态文件：先写临时文件再 rename
+
+- `models.json` 里装着所有客户密钥和余额。原来的 `writeFileSync(path, …)` 是先截断再写：进程在中间被杀、或者磁盘写满，留下的就是半截 JSON，下次 `load()` 读不出来等于**客户全部消失**。
+- 改成写 `<path>.tmp-<pid>-<rand>` → `fsync` → `rename`。`rename` 在同一文件系统内是原子的，读者要么看到旧文件，要么看到新文件。
+- 单测直接钉住三件事：写完不留临时文件、`JSON.stringify` 抛错时旧文件原样、连续 20 次覆盖每次都还能解析。
+- 顺手把 `mode 0600` 保留到临时文件上：否则重命名之后密钥文件可能变成 0644。
+
+### 销售端口自带 HTTPS：密钥不该走明文
+
+- 没反代的卖家默认只能开 `http://`，而客户每次调用都在头里带 `Authorization: Bearer sk-…`：同一条 WiFi、同一个咖啡馆网络里谁都能抓到。与其在文档里反复叮嘱「请务必挂 TLS 反代」，不如让插件自己支持。
+- 配 `saleTlsCert` / `saleTlsKey`（PEM 路径）就换成 `https.createServer`，一行配置；`urls`、接入说明里的地址自动从 `http://` 变 `https://`。
+- 读不到证书**不静默降级**：`tls: false` + `tlsError` 会出现在 `saleState()` 和面板上。静默退回明文是最坏的一种「体贴」。
+- 实测：`ENABLE true tls=true "https://127.0.0.1:8897/v1"`、`HTTPS_LANDING 200 true`、`HTTPS_ME 200`、明文打到 TLS 端口 `ECONNRESET`；故意写错路径 → `tls=false` + `读不到证书或私钥：ENOENT…` 且仍然 `STILL_HTTP 200`（不因配置错误把服务弄挂）。
+
+### 在线试用：让客户自己领密钥
+
+- 手动建密钥把拉新卡在你手上：客户得先加微信、你再去面板点一下。开放试用后，`POST /v1/trial {"email":"…"}` 直接回一把 `sk-` 密钥（只回一次），余额和日额度都是小值。
+- 防刷是两侧的：**一个邮箱一辈子一次 + 一个地址每个窗口一次**。只限邮箱没用——邮箱字符串随便编；只限地址也没用——换 IP 就绕。
+- 邮箱只存 `sha256` 摘要（`trialEmailKey`），登记表里没有地址原文：一张试用名单不该变成一张通讯录。
+- `X-Forwarded-For` 是客户端自己写的，默认**不采信**（`saleTrustProxy: false`）。挂在反代后面必须显式打开，否则所有客户共用反代的 IP，第一个试用的人就把后面的全挡住了——反过来，不设这个开关就采信，等于白送绕过。
+- 关闭时 `POST /v1/trial` 回 403 `trial_disabled`，`GET` 仍能读到条款（`enabled: false`），前端可以先问再显示按钮。
+- 顺带补了 `/account` 客户自查页：客户粘密钥就能看到余额、周期额度、日额度、累计调用，不必先会写代码。
+- 顺带补了销售端口的根路径落地页：客户把地址贴进浏览器看到的是价目表和 curl 示例，而不是 `404 unknown_route`。
+- 实测（`trial-e2e.mjs`）：`GET_OFF 200 false` → `POST_DISABLED 403 trial_disabled` → `SET true` → `BAD_EMAIL 400` / `BAD_JSON 400` → `ISSUED 200 sk-p_Wy… 5 0.000007 3` → `TRIAL_CALL 200` → `EMAIL_USED 409 trial_email_used` / `IP_USED 429 trial_ip_used` → `LANDING 200 true true true` → `AFTER_RESET 200` → `CLOSED 403 trial_disabled`。
+- 纯函数 `trialBlocked(trials, ip, emailKey, now, perIpMs)` 先查邮箱再查地址：同一个人重领应当读到「邮箱已领过」，而不是含糊的「今天领过了」。
+
+### 日额度：按本地日历日自己归零
+
+- 只有「累计额度」不够用：小客户按天买，卖方得每天手动点一次「归零」，忘一天就少收一天的钱。
+- `dailyQuota` 与周期额度并存，判定顺序是 `rpm → 日额度 → 周期额度 → 余额`。都靠前的先拦，是因为越便宜的拒绝越该先发生：限流零成本、日额度只读一个整数、余额要算钱。
+- 归零不需要定时器：`saleDayKey()` 取本地日历日（`2026-12-09`），授权和计费时各看一眼 `dailyDay`，不是今天就把 `dailySpent` 清零。没有后台任务，进程随时被杀也不丢。
+- 纯函数 `saleDailyReached(entry, day)` 对「昨天超支」明确返回 false——不依赖那个副作用先跑过，否则重启后的第一个请求会被昨天的账挡住。
+- 时区用本地日历日而不是 UTC：卖家在东八区，UTC 零点归零等于早上八点突然断客户。
+- 实测（`daily-e2e.mjs`，假上游每次 5/7 tokens、输出价 1e6 让 1 token = 1 积分）：`CREATED 0.000007 0 2026-12-09` → `FIRST 200` → `SPENT_AFTER_FIRST 7` → `DAILY_BLOCK 403 daily_quota_exhausted` → 把 `dailyDay` 改成 `2000-01-01` 且塞进 `dailySpent: 5` → `NEXT_DAY 200 dailySpent=7`（是 7 不是 12，昨天的 5 被扔掉）→ `ME 200 {"daily_quota":0.000007,"daily_spent":7,"daily_day":"2026-12-09"}` → `CLEARED true` → `NO_DAILY_CAP 200 200`。
+- `saleKeyQuota` 可以只改额度不发新密钥（`dailyQuota: null` 清掉），面板建密钥时多一个「日额度」输入框，密钥行显示「今日 x / y 积分（日期）」。
+
+### 客户挂断：别让 GPU 为一个没人看的回答烧钱
+
+- 客户断开时 Node 只会在 `res` 上发 `close`，模型进程完全不知道——它会继续把 4000 个 token 生成完，密钥照扣。这不是理论问题：一次误杀的 `curl` 就够。
+- 现在 `res.on('close')` + `req.on('aborted')` 都挂上 `drop()`：立刻 `up.destroy()` 掐断上游，并按**已经发出去的字节**结算。
+- 流式与非流式处理不同，因为信任模型不同：流式的 token 是一点点送出去的，按已送达部分计费；响应式（buffered）一个字节都还没给客户，整单不计费、不写流水。
+- 有个容易踩的坑：事件可能在你挂监听**之前**就发生过（body 读得慢就够），错过了不会再响。所以挂完监听还要看 `res.destroyed`。但**不能**看 `req.destroyed`——入站请求读完 body 后自己就是 destroyed，判它等于把所有正常请求都当成挂断（实测表现：所有调用永远挂住不回）。
+- 实测三种情形：完整流 `{"aborted":false,"stream":true,"p":40,"c":60}`；中途挂断 `{"aborted":true,"stream":true,"p":25,"c":25}` 且上游日志出现 `UPSTREAM_ABORTED`；响应式中途挂断 `rowsBefore=2 rowsAfter=2`（一条都没多）。
+- `/v1/me` 对得上：两次调用 `requests: 2, tokens: [65, 85]`。
+
+### 售卖代理只转发四个路由（白名单，不是透传）
+
+- `SALE_ROUTES`（导出常量，`Object.freeze`）只含 `/v1/chat/completions`、`/v1/completions`、`/v1/embeddings`、`/v1/responses`；`saleRouteOf(pathname)` 查表，查不到直接 404 `unknown_route`。
+- 为什么不写成正则透传：llama-server 还有 `/props`、`/metrics`、`/slots`、`/health` 这类运维端点，正则一放宽、或者上游哪天新增一条路由，客户就顺手看到了本该只属于本机的东西。白名单的默认值是「拒绝」。
+- 上游卡死也不再吊着客户：`saleTimeoutMs`（默认 300000）到点回 504 `upstream_timeout`，并 `destroy()` 掉上游请求。实测把超时设成 150ms、上游故意慢 1200ms，客户端 165ms 拿到 504。
+- 请求体上限 `saleMaxBodyMb`（默认 32）跟 `docs/PUBLIC-SALE.md` 里要求反代放行的 32MB 对齐——之前硬编码 8MB，等于反代放行的请求到这里被自己拒掉。
+- 被拒的请求不计费也不进流水：`LEDGER_AFTER {"ok":true,"entries":[],"total":0}`。
+
+### 客户走势：一行看清谁在突然放量
+
+- `saleReport` 的 `top[]` 每项多一个 `days: [{date, credits}]`，只含有数据的日期（不补零，补零要靠日历，容易把时区算歪）；
+- 面板用 8 级字符 `▁▂▃▄▅▆▇█` 画迷你柱，峰值归一到最高一级：`Math.round(v / peak * 7)`；
+- 只画前三名——卖家要看的是「谁突然翻倍」，不是完整柱状图；
+- 字符而不是 SVG：面板宽度由宿主决定，字符天然自适应、可复制到群里。
+
+### 客户接入说明：卖的时候少打字
+
+- 建密钥成功后，面板下方直接给出可复制的 Markdown：`BASE_URL`、`API_KEY`、一行 curl、计费口径、`/v1/me` 用法；老密钥点行内「说明」也能生成（明文只剩前缀，契约里写清「创建时显示一次」）。
+- 文案在 `inviteFor()` 里生成，价格与 URL 都从 `sale.pricing` / `sale.urls` 现取——改价之后老文案不会继续报旧价。
+- curl 写成单行、不折行：Markdown 里 `\` 续行粘到微信会断，单行反而能直接跑。
+- `copyText()` 先判 `navigator.clipboard`，没有就提示手动选中；`navigator` 在旧 webview/脚本环境里可能整个缺失，所以是 `typeof navigator === 'undefined'` 而非 `!navigator.clipboard`。
+
+### 额度：周期花费到顶就停
+
+- 密钥字段 `quota`（null=不限）与 `spent`（本周期累计花费），判定收在导出的纯函数 `saleQuotaReached(entry)` 里，`test/sale-quota.test.mjs` 4 条覆盖边界（相等算到顶、缺 `spent` 当 0 而不是 NaN）。
+- `saleAuthorize` 的顺序是 rpm → 额度 → 余额：拒绝必须零成本，额度用完不能先扣钱再报错。
+- `saleKeyReset` 只清 `spent`，不动 `credits`——余额是钱，额度是周期，混在一起月底对不上账。
+
 ### 对外销售：每客户一把密钥（`salePort`）
 
 - llama-server 只认一个 `--api-key`，所以「多人各一把」必须在它前面放代理。插件自己在 `salePort`（默认 8890）起一个 `node:http` 服务，监听 `0.0.0.0`，把 `/v1/chat/completions|completions|embeddings|responses` 与 `/v1/models` 转发给当前在跑的模型。
@@ -198,3 +279,120 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 状态与开关：`sale` / `saleEnable` / `saleKeyCreate` / `saleKeyToggle` / `saleKeyDelete`；`state.saleEnabled` 落盘，`ctx.effect` 在插件加载时按它自动恢复监听，卸载时 `closeSaleServer()`。
 - 地址列表用 `networkInterfaces()` 里所有非回环 IPv4，EasyTier 的 `etlain42`、Tailscale、docker 网桥都会出现——接进虚拟局域网就能直接给对端 `http://10.x.x.x:8890/v1`。
 - 实测（假上游，`sell-home` 临时 DSH_HOME）：无密钥 401、错密钥 401、正确密钥 200 且 usage 5/7 累加、`model=local/other` 404、`/v1/models` 返回 `local/m_test`；面板 jsdom 5 条断言（标签、状态、地址、新密钥、密钥行）全绿。
+### 售卖计费：余额、限速、对账头
+
+- 价格是 `saleCost(prompt, completion, inputPerM, outputPerM)`（index.js 导出，纯函数）：`(p×in + c×out) / 1e6`，`toFixed(6)` 后再转数字——余额头打印 6 位小数，账必须按同一精度记，否则面板与响应头对不上。
+- 密钥 `credits` 为 `null` 表示不计量（保留旧行为：随便调）；为数字才是计量客户。`rpm` 为 0 表示不限速。
+- `saleAuthorize` 先判 rpm 再判余额：反了的话，一个写坏了的客户端狂重试就能在 402 之前把一把有余额的密钥刷成负无穷——拒绝必须是零成本的。
+- 滑动窗口在内存里（`saleHits: Map<digest, number[]>`，只留最近 60 秒），进程重启就清零；限速是防误用，不是账单依据。
+- 非流式响应先缓冲再写头，这样才能带 `x-sale-credits` / `x-sale-balance`；SSE 必须边收边发（缓冲会把流式变成非流式），所以流式只在末尾结算，头里没有金额。缓冲上限 16 MiB，超了只丢响应体不丢账。
+- 只对 2xx 计费：上游 4xx/5xx 是转发失败，不该让客户付钱。
+- `saleKeyCredit` 支持负数（扣回/退款），`salePricing` 是全局价，密钥上的 `inputPerM`/`outputPerM` 覆盖它。
+- 面板上的「+100」是充值快捷按钮：调同一套 `saleKeyCredit`，没有单独的充值接口。
+- 一个前端坑：改价的两个输入框一开始各自 `setPricing({...pricing, x})`，两次快速输入都基于同一份旧 state，后一次把前一次覆盖成空，按钮就一直是 disabled。改成函数式更新 `setPricing((current) => ({...current, x}))` 才对——jsdom 里连改两个框能立刻抓到。
+### 流水：一行一次调用
+
+- `sale-ledger.jsonl` 落在 `<storeDir>/`，`appendFileSync` 一行一条，不重写整个文件；`mode: 0o600` 只在第一次创建时生效。
+- 字段：`{at, keyId, label, prefix, model, promptTokens, completionTokens, credits, balance, stream}`。`balance` 为 `null` 表示不计量密钥。
+- 记账必须在返回响应之前写盘：**计费不能节流**。早期版本 1 秒内只存一次 state，第二次调用既不扣钱也不计数——客户白调一次，账面上完全查不到。改成每次 `save(state)`，本地 GPU 的 QPS 下这点写盘成本可以忽略。
+- 读到半行（进程被杀）时跳过该行而不是抛错：账单里少一行比整个接口 500 好。
+- 面板「最近调用」是 `saleLedger` op 的 `limit: 20`，5 秒轮询刷新，按 `keyId` 过滤可以看单个客户的账。
+- 实测（真 1.7B，plugin 自己起的 llama-server）：两次调用 `credits=0.001055/0.001037`，`balance` 4.998945→4.997908，`requests` 2、`promptTokens` 54、`completionTokens` 335，与流水逐条对得上；余额扣到负后 402。
+- `GET /v1/me` 是客户自助查账：`saleAuthorize(req, soft=true)` 跳过 rpm 与余额判定，只验密钥。反过来的话，余额一耗尽客户就被 402 挡住，连「我还欠多少」都问不出来——账单接口不参与计费链路的风控。
+
+### 流水轮转与对账单：账本不能无限长
+
+- `writeLedger` 每次追加前调 `rotateLedger()`：`sale-ledger.jsonl` 超过 8 MB（`LEDGER_ROTATE_BYTES`）就改名成 `sale-ledger-YYYYMMDD-HHMMSS.jsonl`，只保留最近 12 个（`ledgerSegmentsToDelete` 是纯函数，单测直接喂 15 个文件名断言删前 3 个）。
+- 读侧统一走 `saleLedgerRows(maxBytes = 8 MB)`：从最新文件往旧读，读到字节预算为止，按 `at` 排序后返回。`saleLedger` / `saleReport` / `saleExport` / `saleStatement` 全部改用它——以前三处各自 `readFileSync` 整文件，轮转后就会只看到当前段。
+- 读侧有预算的理由：面板每 5 秒拉一次日报，若每次把 96 MB 段全读进来，卖家的浏览器会被自己的账本拖死。
+- `saleStatement {id}` 返回 Markdown 对账单：余额、累计充值（笔数）、累计消耗（次数 + tokens）、首末调用时间、周期/日额度、最近 20 笔收款、最近 10 次调用。消耗是拿流水现算的，不是另存计数器——两个地方各记一份必然漂移。
+- 对账单里的时间戳直接 `slice(0,19).replace('T',' ')`，不做时区转换：账本里存的是 UTC ISO，卖家看得懂，转换成「本地」反而在跨时区客户那里更难核对。
+- 陷阱：`rotateLedger` 必须自己 try/catch 整个块——文件被别的进程占住（Windows）或磁盘满时，轮转失败不能让那笔已经收钱的调用丢掉流水。
+
+### 限速与价格要对客户可见
+
+- 429 只回一句话是没法自动化的：客户端只能瞎等。现在 `saleAuthorize` 会带 `rate {limit, remaining, resetMs}` 出来，handler 用 `saleRateHeaders` 写 `x-ratelimit-limit/remaining/reset`，429 另写 `retry-after`。
+- `resetMs` 用「窗口里最早那次调用 + 60 s − now」算，不是固定 60——固定值会让每个客户端在同一秒集体重试。
+- 软鉴权（`/v1/me`、`GET /v1/models`）不消耗配额也不判余额：否则「先 list 再 chat」的 SDK 每轮多打一次，rpm=2 的客户永远调不通自己的模型。这个 bug 是在 e2e 里被 `MODELS undefined` 抓到的。
+- 每个模型条目带 `input_credits_per_m` / `output_credits_per_m`，`/v1/me` 的 `pricing` 是该密钥的价、`pricing_default` 是全局价。客户据此算成本，不会拿店铺默认价去质疑账单。
+- 陷阱：`saleRateHeaders` 必须在 `writeHead` 之前调；Node 的 `writeHead(status, headers)` 会合并此前 `setHeader` 的值，但 `writeHead` 里同名的会覆盖。
+
+### 客户自助对账单：`GET /v1/statement` 与 `/account` 按钮
+
+- 对账单生成抽成 `saleStatementFor(state, entry)`，面板 op `saleStatement` 与客户路由 `GET /v1/statement` 共用。两份文本必须逐字相同（e2e 断言 `panel.statement === text`）——各写一份必然漂移。
+- `/v1/statement` 返回 `text/markdown`，浏览器直接可读，客户可以存成 .md 贴给财务。
+- 它必须是软鉴权：和 `/v1/me` 一样不判余额。余额扣成负数时客户仍然拿得到 402 的原因说明，否则「调不通 + 看不到账单」就成了死锁（实测 `WORKS_WHEN_BROKE 200`，改之前是 402）。
+- `/account` 页面加「对账单」按钮：同域 `fetch('/v1/statement')`，结果塞进 `<pre>`，并对 `& < >` 做转义——Markdown 里出现标签也不至于变成 HTML。
+- 单测没覆盖这一段（需要真实 HTTP），用 `statement-self.mjs` 走真实 sale 端口的 e2e：`SELF_STATEMENT 200 text/markdown` / `SAME_AS_PANEL true` / `NO_KEY 401` / `ACCOUNT_PAGE true` / `WORKS_WHEN_BROKE 200`。
+
+### 备份：一个 JSON 带走整家店
+
+- `saleBackup` 把 `keys`（含 `hash` 不含明文）、`topups`、`pricing`、`trial`、`ledger` 一起序列化返回；面板「备份全部数据」用 Blob 下载 `dsh-local-models-backup-YYYY-MM-DD.json`。
+- 只导哈希：备份能被还原出访问权的前提是清点里本来就没有可用密钥。e2e 断言 `NO_PLAINTEXT_KEY true`（JSON 里搜不到刚签发的 `sk-…`）。
+- 流水受 `saleLedgerRows` 的 8 MB 预算限制，备份的是最近约 4 万条；要完整历史就拿走 `sale-ledger*.jsonl` 原件。文档里写清楚，别让人以为备份等于全量。
+- 没有「一键还原」：写回 `models.json` 会覆盖正在跑的密钥状态，宁可让卖家手动挑字段，也不给一个误点就清零余额的按钮。
+- 实测 `backup-e2e.mjs`：`BACKUP true … keys=1 ledger=1 bytes=1558`、`KEY sk-iGiIvz9 64 9.999951 1`、`TOPUPS 1 支付宝 0.6 元 6`、`LEDGER_ROW` 字段齐全。
+
+### 并发上限：别让一个客户堵住所有人
+
+- 密钥字段 `concurrency`（0/未设 = 不限）。`saleConcurrencyBlocked(inflight, limit)` 是导出的纯函数，单测 4 条。
+- 判定在 `saleAuthorize` 里、rpm 之后、额度与余额之前：拒绝成本为零，且比余额检查更早短路。返回 429 `too_many_inflight` + `retry-after: 5`。
+- 槽位在 `saleHandler` 里 `res.on('close')` 释放——正常结束和中途挂断都会触发，所以不会漏记；不能在结算路径里减，挂断时结算可能被跳过。
+- `saleView` 暴露 `concurrency` 与实时 `inflight`，`/v1/me` 同样返回；面板密钥行显示「并发 1/1」或在途数，看到 429 时不用翻日志。
+- 实测 `concurrency-e2e.mjs`（fake-slow-server 每个请求 1200ms）：`PARALLEL 200 429 too_many_inflight`、`AFTER_RELEASE 200`、`AFTER_ABORT 200`（挂断后槽位回到 0）、`ME 1 0 1`。
+
+### 落地页：客户看完就能动手
+
+- `GET /` 返回 `saleLanding(state)`：Base URL、curl 示例、在售模型表（新增「输入 / 输出 积分每百万 token」列）、余额与自助服务（`/v1/me`、`/v1/statement`、`/account` 链接）、服务说明、错误码表。
+- 服务说明点明三件客户一定会踩到的事：模型串行只服务一个请求、密钥可能有并发上限（429 `too_many_inflight` + `retry-after`）、中途挂断不计费。
+- 错误码表覆盖 401/402/403/404/413/429/504 全部 code，客户据此能自己判断「是没钱、被限流，还是模型没起」。
+- 实测 `landing-e2e.mjs`：`LANDING +服务说明 +错误码 +too_many_inflight +x-lain42-credits +断开连接不计费 +/account +输入 / 输出`、`PRICE_CELL true`、`ACCOUNT true true`。
+- 预览图：工作区 `lyco开发/landing-preview.png`（ego-browser 全页截图）。
+
+### `/health`：反代能探活，但探不到秘密
+
+- `GET /health` 与 `/v1/health` 在授权之前处理，免密钥：反代的健康检查不会带 Authorization。
+- 返回 `ok`（代理活着）、`status`（`ok` / `degraded`，取决于有没有模型在跑）、`models.total` / `models.ready`、实时 `inflight`、`uptime_seconds`。
+- 刻意不返回密钥数、余额、模型路径——探活接口通常被反代日志记下来，往里塞业务数据等于自己泄密。e2e 断言 `NO_SECRETS`：响应体里搜不到密钥片段与模型自己的 apiKey。
+- 没有模型在跑时仍返回 200 + `degraded`：否则反代会把整站摘掉，客户只看到 502，分不清是代理挂了还是模型没起。
+- 实测 `health-e2e.mjs`：`HEALTH_NO_MODEL true degraded 0` → `HEALTH_READY 200 ok 1 1` → `INFLIGHT_VISIBLE 1`（请求在途时可见）→ `AFTER 0 number`（结束后归零）。
+
+### 诊断报告：让「我这跑不起来」变成可复现的工单
+
+1. `diagnose` op 一次返回 `report`（Markdown 文本）+ `models` / `hardware` / `logs` 结构化字段，面板只负责展示与复制，不再二次拼装。
+2. 日志用 `tailLog(file, lines=60, maxBytes=256KB)` 读尾部：先按字节截断再按行切，否则一个跑了一周的模型会把整天日志塞进粘贴框。字节与行数两个上限都要，行数保证可读、字节保证体积。
+3. 报告刻意不含密钥明文：模型的 `apiKey` 只以 `hasKey: true/false` 出现；售卖代理只报端口与密钥数量。诊断报告天然会被贴到公开 issue，这一条是硬约束。
+4. `llama-server` 一栏打印**解析后**的路径而不是配置值：`serverExe` 为空时二进制可能来自 `$LLAMA_SERVER`、`<模型目录>/bin` 或 PATH，用户看到空字符串会以为没装。
+5. 每个模型带 `launchFailures` / `providerIssues` 两条原因，正是面板卡片上那两行红字的来源——报告与界面同一份状态，不会出现「面板说 A、日志说 B」。
+
+### 诊断的「下一步」：按状态给一条，不写通用 FAQ
+
+1. `diagnoseNextSteps({platform, serverExeFound, hardware, models, provider})` 是纯函数，输入就是报告里那些字段，输出是建议数组——面板、报告、测试三处共用同一份措辞。
+2. 平台差异只放在真正有差异的地方：Windows 的「没有 PowerShell 就手动解压 zip」和 Linux 的「`ldd` 看缺库」互斥出现；macOS 上不提示切 `cuda`（统一内存没有独显可切）。
+3. 单模型停着写「唯一的模型正停着」，多模型才写「N 个模型都停着」——「有 1 个模型都停着」这种文案会让用户以为面板数错了。
+4. 全都正常时只输出一行「没有发现明显问题」：一屏臆测的建议比没有建议更消耗信任。
+5. 报告可下载为 `.md`（浏览器端 Blob，不经过宿主），因为粘贴板会被聊天工具折行、被工单系统转义。
+6. `tailLog` 现在只读文件末尾 `maxBytes`（`handle.read` + offset），不再把整份日志读进内存：一个跑了整周的 `server-*.log` 可能是几百 MB。窗口起点落在行中间时丢掉第一段残行，否则报告里会出现半行日志和半个 UTF-8 字符。
+
+### 按需启动：冷模型也能接客，但不抢显卡
+
+- 售卖链路上「模型没跑」是常态而不是异常：卖家不可能一直坐在面板前点启动。`salePick` 从同步改成 `async`，命中冷模型时 `await start(state, id)`（等 `/health` 就绪），再转发这一次调用；调用方 `req.on('end')` 相应改成 `async`。
+- `saleStarts` 是 `Map<modelId, Promise>`：两个客户同时点同一个冷模型时只加载一次，第二个请求等同一个 Promise 而不是把第二个 llama-server 挤到同一个端口上。
+- 显卡被占时**拒绝**而不是抢占：`start()` 为了让用户拿到想用的模型会 kill 掉在跑的模型，那是「人点按钮」的语义。放到售卖链路上等于陌生人的请求掐断另一个人正在读的流，所以 `running.size > 0` 直接 `503 gpu_busy`。
+- 区分三个「不给你用」：`404 model_not_found`（没登记）、`503 no_model_running`（登记了但停着，文案带「或开启按需启动」）、`503 gpu_busy`（别人在用显卡）。客户据此知道该改名、该等、还是该找卖家。
+- 默认关闭（`saleAutoStart: false`）：冷启动要读几 GB 权重，卖家可能有意让 GPU 空着。面板「售卖」标签一行开关，`saleAutoStartSet` 落 `state.saleAutoStart`，state 值压过 `cfg.saleAutoStart`。
+- 上游 401 不再透传：llama-server 只接受插件持有的密钥，透传等于告诉客户「你的密钥错了」。改为 `502 upstream_auth` +「卖家侧配置问题」。
+- 验证：`autostart-e2e.mjs`（假上游）→ `COLD_OFF 503 no_model_running` → 开 → `COLD_STARTED 200`、`RUNNING_AFTER ["m_a"]` → 再点第二个冷模型 `GPU_BUSY 503 gpu_busy` → 拼错名字 `UNKNOWN 404`；`node --test test/` 54 条仍全绿。
+### 余额耗尽时，那句话由卖家写
+
+- 402 的 `message` 是客户唯一会读的收款说明，硬编码「请联系管理员」等于把客户晾在原地。导出纯函数 `saleBrokeHint(balance, topupNote)` 负责这句话，`saleTopupSet` 落 `state.saleTopupNote`，`topupNoteOf(state)` 让 state 值压过 `cfg.saleTopupNote`。
+- 同一句话复用四处：402 body、`/v1/me.topup_note`、`/account` 顶部段落（HTML 转义 & < >）、面板的接入说明末行。文案只存一份，所以不会出现「页面上写了微信、接口还让你联系管理员」。
+- 留空不是错误：`saleBrokeHint` 退回「请联系卖家充值后重试」，新装的人不填也能用。
+- `test/sale-topup.test.mjs` 4 条锁住格式化（0、负数、带说明、空白说明）；`topup-note-e2e.mjs` 走真网关：设说明 → `/v1/me` 回显 → 打穿余额 → 402 带「充值方式」→ `/account` 有同一句 → 清空后回到通用文案。
+### 下载失败要说清是哪个镜像、为什么
+
+1. `job.attempts` 按顺序记下每个失败的镜像与它的错误（`{url, error}`），`job.lastUrl` 指向最后失败的那个——面板的「镜像尝试：host → 原因」直接来自这里，不是重新猜一遍。
+2. 重试用 `rotateMirrors(urls, start)`（已导出、有单测）：`start` 是「已经试过几个」，所以点「换个镜像重试」会跳过刚失败的那个，`.part` 不动、断点续传继续。
+3. 磁盘先检查再下载：`diskFreeBytes`（`statfs` + `bavail × bsize`）与 `enoughDisk(free, need)` 要求 10% 余量。不留余量会在 99% 处 ENOSPC，读起来像网络故障，实际是磁盘。`statfs` 失败时返回 `Infinity`——探测失败不该拦住下载。
+4. 只显示最后三次尝试：四个镜像都 403 时列表会淹掉错误本身，而人真正需要的是「最后一个说了什么」。
+5. 错误文案保留原始状态（`HTTP 403` / `体积不符：期望 X，实得 Y`），不做「网络异常」这类翻译——403 和 502 的处理方式不同。

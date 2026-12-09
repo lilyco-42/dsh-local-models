@@ -422,9 +422,12 @@ install_server() {
 
   local pattern url
   pattern=$(asset_pattern "$backend")
+  # CUDA 的 release 里还有一个 cudart-… 包，正则同样命中但它只有运行库，
+  # 解包后找不到 llama-server；按字母序还会排在 llama-… 前面，必须先剔掉。
   url=$(grep -oE "\"browser_download_url\": *\"[^\"]+\"" "$meta" \
         | sed "s/.*\"\(https[^\"]*\)\"/\1/" \
-        | grep -E "$pattern" | head -1 || true)
+        | grep -E "$pattern" | grep -v -E '/cudart-' \
+        | sort | head -1 || true)
   [ -n "$url" ] || die "release $TAG 里没有匹配 $pattern 的包" 3
 
   local archive

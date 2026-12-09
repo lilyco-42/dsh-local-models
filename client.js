@@ -536,6 +536,7 @@ window.__ModuleLoader__.load({
       const [picking, setPicking] = React.useState(false)
       const [pending, setPending] = React.useState(null)
       const [notice, setNotice] = React.useState(null)
+      const [diagnosis, setDiagnosis] = React.useState(null)
 
       const refresh = React.useCallback(() => {
         void call({ op: 'list' }).then((r) => {
@@ -764,6 +765,78 @@ window.__ModuleLoader__.load({
           )
         : null
 
+      // What the user pastes into an issue: environment, every model's launch
+      // parameters, and the tail of each llama-server log. Built from the same
+      // state the panel reads, so it cannot drift from what is on screen.
+      const runDiagnose = () => {
+        setNotice(null)
+        void call({ op: 'diagnose' }).then((result) => {
+          if (!result?.ok) {
+            setNotice({ kind: 'error', text: result?.error ?? '诊断失败' })
+            return
+          }
+          setDiagnosis(result)
+        })
+      }
+      const copyDiagnosis = () => {
+        const clip = typeof navigator === 'undefined' ? null : navigator.clipboard
+        if (!clip || typeof clip.writeText !== 'function') {
+          setNotice({ kind: 'text', text: '浏览器没有剪贴板权限，请手动选中文本复制' })
+          return
+        }
+        void clip.writeText(diagnosis.report).then(
+          () => setNotice({ kind: 'text', text: '诊断报告已复制' }),
+          () => setNotice({ kind: 'error', text: '复制失败，请手动选中文本' }),
+        )
+      }
+      // A file survives a browser tab closing, a clipboard timeout and a
+      // support channel that mangles long text.
+      const downloadDiagnosis = () => {
+        const blob = new Blob([diagnosis.report], { type: 'text/markdown;charset=utf-8' })
+        const href = URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        link.href = href
+        link.download = `dsh-local-models-diagnose-${new Date().toISOString().slice(0, 10)}.md`
+        document.body.appendChild(link)
+        link.click()
+        document.body.removeChild(link)
+        URL.revokeObjectURL(href)
+        setNotice({ kind: 'text', text: '诊断报告已下载' })
+      }
+      const diagnoseBar = h('div', { style: { ...css.row, marginBottom: '10px' } },
+        h('button', { style: css.btn(false), onClick: runDiagnose }, '诊断'),
+        h('span', { style: css.mono }, '导出环境、模型参数与日志尾部，方便贴给维护者'),
+      )
+      const diagnoseBox = diagnosis
+        ? h('div', { style: css.card },
+            h('div', { style: css.row },
+              h('div', { style: { flex: '1 1 auto' } }, '诊断报告'),
+              h('div', { style: { display: 'flex', gap: '8px' } },
+                h('button', { style: css.btn(false), onClick: copyDiagnosis }, '复制'),
+                h('button', { style: css.btn(false), onClick: downloadDiagnosis }, '下载 .md'),
+                h('button', { style: css.btn(false), onClick: () => setDiagnosis(null) }, '关闭'),
+              ),
+            ),
+            h('textarea', {
+              readOnly: true,
+              value: diagnosis.report,
+              style: {
+                marginTop: '10px',
+                width: '100%',
+                minHeight: '220px',
+                resize: 'vertical',
+                background: 'transparent',
+                color: 'var(--dsw-alias-label-primary)',
+                border: '1px solid var(--dsw-alias-border-secondary, rgba(128,128,128,.35))',
+                borderRadius: '6px',
+                padding: '8px',
+                fontSize: '12px',
+                fontFamily: 'ui-monospace, monospace',
+              },
+            }),
+          )
+        : null
+
       // A profile whose host has no `llm-pi-ai` row cannot show these models in
       // the picker at all. Saying so is better than a card that looks healthy
       // and a menu that never lists it.
@@ -814,6 +887,8 @@ window.__ModuleLoader__.load({
         return h('div', null,
           serverWarning,
           providerWarning,
+          diagnoseBar,
+          diagnoseBox,
           h('div', { style: css.empty },
             h('div', { style: { marginBottom: '16px' } }, '还没有添加本地模型'),
             browser || pending ? null : addButton,
@@ -851,6 +926,8 @@ window.__ModuleLoader__.load({
       return h('div', null,
         serverWarning,
         providerWarning,
+        diagnoseBar,
+        diagnoseBox,
         ...state.models.map((m) => {
           const live = (running.find((r) => r.id === m.id)) ?? null
           const busyThis = busyId === m.id
@@ -1209,7 +1286,7 @@ window.__ModuleLoader__.load({
      * itself needs a live fetch to leave its loading state.
      */
     function MarketRow(props) {
-      const { entry, busy, rate, onDownload, onCancel } = props
+      const { entry, busy, rate, onDownload, onCancel, onRetry } = props
       const progress = entry.progress
       const state = progress?.state
       const total = progress?.total || entry.bytes
@@ -1255,13 +1332,32 @@ window.__ModuleLoader__.load({
             )
           : null,
         state === 'error' && progress?.error
-          ? h('div', { style: { ...css.mono, marginTop: '8px', color: 'var(--dsw-alias-label-error, #dc2626)' } }, progress.error)
+          ? h('div', { style: { ...css.mono, marginTop: '8px', color: 'var(--dsw-alias-label-error, #dc2626)' } },
+              progress.error,
+              progress.attempts?.length
+                ? h('div', { style: { marginTop: '4px', opacity: 0.8 } }, '镜像尝试：' + attemptText(progress.attempts))
+                : null,
+              (progress.mirrors?.length ?? 0) > 1
+                ? h('button', {
+                    style: { ...css.btn(false), marginTop: '6px' },
+                    onClick: () => onRetry(entry.alias, progress.attempts?.length ?? 0),
+                  }, '换个镜像重试')
+                : null,
+            )
           : null,
         state === 'cancelled'
           ? h('div', { style: { ...css.mono, marginTop: '8px' } }, '已取消（再次下载会从断点续传）')
           : null,
       )
     }
+
+    // Mirrors fail in ways that matter: 403 means the mirror blocks this file,
+    // 体积不符 means the CDN answered with an HTML error page behind a 200.
+    // Naming the host turns "下载失败" into a decision the user can make.
+    const attemptText = (list) => (list ?? []).slice(-3).map((a) => {
+      const host = String(a.url ?? '').replace(/^https?:\/\//, '').split('/')[0]
+      return host + ' → ' + a.error
+    }).join('；')
 
     /**     * The marketplace tab: the same catalog install.sh offers, downloaded
      * mirror-first (HF_ENDPOINT → hf-mirror → ModelScope → huggingface).
@@ -1311,10 +1407,10 @@ window.__ModuleLoader__.load({
         return sizeText(bytes / seconds) + '/s'
       }
 
-      const download = (alias) => {
+      const download = (alias, mirror = 0) => {
         setBusy(alias)
         setNotice(null)
-        void call({ op: 'download', alias }).then((r) => {
+        void call({ op: 'download', alias, mirror }).then((r) => {
           setBusy(null)
           if (!r.ok) setNotice({ kind: 'error', text: r.error })
           refresh()
@@ -1371,11 +1467,11 @@ window.__ModuleLoader__.load({
         })
       }
 
-      const downloadFile = (repo, file, bytes) => {
+      const downloadFile = (repo, file, bytes, mirror = 0) => {
         const alias = repo + '/' + file
         setBusy(alias)
         setNotice(null)
-        void call({ op: 'downloadFile', repo, file, bytes }).then((r) => {
+        void call({ op: 'downloadFile', repo, file, bytes, mirror }).then((r) => {
           setBusy(null)
           if (!r.ok) setNotice({ kind: 'error', text: r.error })
           refresh()
@@ -1433,7 +1529,18 @@ window.__ModuleLoader__.load({
               )
             : null,
           job?.state === 'error' && job.error
-            ? h('div', { style: { ...css.mono, marginTop: '6px', color: 'var(--dsw-alias-label-error, #dc2626)' } }, job.error)
+            ? h('div', { style: { ...css.mono, marginTop: '6px', color: 'var(--dsw-alias-label-error, #dc2626)' } },
+                job.error,
+                job.attempts?.length
+                  ? h('div', { style: { marginTop: '4px', opacity: 0.8 } }, '镜像尝试：' + attemptText(job.attempts))
+                  : null,
+                (job.mirrors?.length ?? 0) > 1
+                  ? h('button', {
+                      style: { ...css.btn(false), marginTop: '6px' },
+                      onClick: () => downloadFile(repo, file.file, file.bytes, job.attempts?.length ?? 0),
+                    }, '换个镜像重试')
+                  : null,
+              )
             : null,
         )
       }
@@ -1529,6 +1636,7 @@ window.__ModuleLoader__.load({
             rate: entry.progress?.state === 'running' ? rateText(entry) : null,
             onDownload: download,
             onCancel: cancel,
+            onRetry: download,
           }),
         ),
         noticeBar,
@@ -1649,11 +1757,33 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState(false)
       const [notice, setNotice] = React.useState(null)
       const [label, setLabel] = React.useState('')
+      const [credits, setCredits] = React.useState('')
+      const [rpm, setRpm] = React.useState('')
+      const [quota, setQuota] = React.useState('')
+      const [daily, setDaily] = React.useState('')
+      // Cap on requests this key may hold open at once (0 = no cap).
+      const [concurrent, setConcurrent] = React.useState('')
+      const [invite, setInvite] = React.useState(null)
+      // A statement is a file the seller hands over, not a screen they read.
+      const [statement, setStatement] = React.useState(null)
+      const [publicUrl, setPublicUrl] = React.useState('')
+      // The seller's own top-up instructions, printed by the 402 and /account.
+      const [saleNote, setSaleNote] = React.useState('')
       const [fresh, setFresh] = React.useState(null)
+      const [topupNote, setTopupNote] = React.useState('')
+      const [pricing, setPricing] = React.useState({ input: '', output: '' })
+      const [ledger, setLedger] = React.useState([])
+      const [report, setReport] = React.useState(null)
 
       const refresh = React.useCallback(() => {
         void call({ op: 'sale' }).then((r) => {
           if (r.ok) setSale(r.sale)
+        })
+        void call({ op: 'saleLedger', limit: 20 }).then((r) => {
+          if (r.ok) setLedger(r.entries ?? [])
+        })
+        void call({ op: 'saleReport' }).then((r) => {
+          if (r.ok) setReport(r.report)
         })
       }, [])
 
@@ -1662,6 +1792,15 @@ window.__ModuleLoader__.load({
         const timer = setInterval(refresh, 5000)
         return () => clearInterval(timer)
       }, [refresh])
+
+      // Prefill once: whatever the user has typed afterwards wins.
+      React.useEffect(() => {
+        if (sale?.publicUrl) setPublicUrl((current) => current || sale.publicUrl)
+      }, [sale?.publicUrl])
+
+      React.useEffect(() => {
+        if (sale?.topupNote) setSaleNote((current) => current || sale.topupNote)
+      }, [sale?.topupNote])
 
       const toggle = () => {
         setBusy(true)
@@ -1673,16 +1812,44 @@ window.__ModuleLoader__.load({
         })
       }
 
+      const toggleTrial = () => {
+        setBusy(true)
+        void call({ op: 'saleTrialSet', enabled: !sale?.trial?.enabled }).then((r) => {
+          setBusy(false)
+          if (r.ok) setSale(r.sale)
+          else setNotice(r.error ?? '切换试用失败')
+        })
+      }
+
+      const resetTrials = () => {
+        void call({ op: 'saleTrialReset' }).then((r) => {
+          if (r.ok) setSale(r.sale)
+        })
+      }
+
       const create = () => {
         setBusy(true)
         setNotice(null)
         setFresh(null)
-        void call({ op: 'saleKeyCreate', label }).then((r) => {
+        // Empty means unmetered; a number caps what this key may spend.
+        const balanceCap = credits.trim() === '' ? null : Number(credits)
+        const limit = rpm.trim() === '' ? 0 : Number(rpm)
+        // Spend cap for one billing period; reset by 「归零」 when the period rolls over.
+        const periodQuota = quota.trim() === '' ? null : Number(quota)
+        // Spend cap per day: the plugin rolls it over itself at local midnight.
+        const dayQuota = daily.trim() === '' ? null : Number(daily)
+        const inFlight = concurrent.trim() === '' ? 0 : Number(concurrent)
+        void call({ op: 'saleKeyCreate', label, credits: balanceCap, rpm: limit, quota: periodQuota, dailyQuota: dayQuota, concurrency: inFlight }).then((r) => {
           setBusy(false)
           if (!r.ok) return setNotice(r.error ?? '创建失败')
           setSale(r.sale)
           setFresh(r.key)
           setLabel('')
+          setCredits('')
+          setRpm('')
+          setQuota('')
+          setDaily('')
+          setConcurrent('')
         })
       }
 
@@ -1698,8 +1865,110 @@ window.__ModuleLoader__.load({
         })
       }
 
+      const resetQuota = (entry) => {
+        void call({ op: 'saleKeyReset', id: entry.id }).then((r) => {
+          if (r.ok) setSale(r.sale)
+          else setNotice(r.error ?? '归零失败')
+        })
+      }
+
+      const topUp = (entry, add) => {
+        void call({ op: 'saleKeyCredit', id: entry.id, add, note: topupNote }).then((r) => {
+          if (r.ok) setSale(r.sale)
+          else setNotice(r.error ?? '充值失败')
+        })
+      }
+
+      const savePublicUrl = () => {
+        setBusy(true)
+        void call({ op: 'salePublic', url: publicUrl }).then((r) => {
+          setBusy(false)
+          if (r.ok) setSale(r.sale)
+          else setNotice(r.error ?? '保存地址失败')
+        })
+      }
+
+      const toggleAutoStart = () => {
+        setBusy(true)
+        void call({ op: 'saleAutoStartSet', enabled: !sale?.autoStart }).then((r) => {
+          setBusy(false)
+          if (r.ok) setSale(r.sale)
+          else setNotice(r.error ?? '修改失败')
+        })
+      }
+
+      const saveSaleNote = () => {
+        setBusy(true)
+        void call({ op: 'saleTopupSet', note: saleNote }).then((r) => {
+          setBusy(false)
+          if (r.ok) { setSale(r.sale); setNotice('充值说明已保存') }
+          else setNotice(r.error ?? '保存说明失败')
+        })
+      }
+
+      const savePricing = () => {
+        setBusy(true)
+        void call({ op: 'salePricing', input: Number(pricing.input), output: Number(pricing.output) }).then((r) => {
+          setBusy(false)
+          if (r.ok) setSale(r.sale)
+          else setNotice(r.error ?? '保存价格失败')
+        })
+      }
+
       const keys = sale?.keys ?? []
       const tokenText = (entry) => `${entry.requests} 次 · ${entry.promptTokens + entry.completionTokens} tokens`
+      const money = (value) => (value == null ? '不限' : Number(value).toFixed(6))
+      const exportCsv = () => {
+        void call({ op: 'saleExport' }).then((r) => {
+          if (!r.ok) return setNotice(r.error ?? '导出失败')
+          const blob = new Blob([r.csv], { type: 'text/csv;charset=utf-8' })
+          const href = URL.createObjectURL(blob)
+          const link = document.createElement('a')
+          link.href = href
+          link.download = r.filename
+          document.body.appendChild(link)
+          link.click()
+          document.body.removeChild(link)
+          URL.revokeObjectURL(href)
+          setNotice(`已导出 ${r.rows} 行`)
+        })
+      }
+
+      // The whole shop in one file: keys (hashes), balances, top-ups, ledger.
+      const backupAll = () => {
+        void call({ op: 'saleBackup' }).then((r) => {
+          if (!r.ok) return setNotice(r.error ?? '备份失败')
+          const blob = new Blob([r.json], { type: 'application/json;charset=utf-8' })
+          const href = URL.createObjectURL(blob)
+          const link = document.createElement('a')
+          link.href = href
+          link.download = r.filename
+          document.body.appendChild(link)
+          link.click()
+          document.body.removeChild(link)
+          URL.revokeObjectURL(href)
+          setNotice(`已备份 ${r.keys} 把密钥、${r.ledger} 条流水（${(r.bytes / 1024).toFixed(0)} KB）`)
+        })
+      }
+
+      // Eight levels: enough to read a trend, few enough to stay one column wide.
+      const SPARK = '▁▂▃▄▅▆▇█'
+      const sparkline = (series) => {
+        if (!series?.length) return ''
+        const peak = Math.max(...series.map((p) => Number(p.credits) || 0), 1e-9)
+        return series.map((p) => {
+          const level = Math.min(SPARK.length - 1, Math.round((Number(p.credits) || 0) / peak * (SPARK.length - 1)))
+          return SPARK[level]
+        }).join('')
+      }
+
+      const reportText = !report
+        ? ''
+        : [
+            `今日 ${report.today.calls} 次调用 · ${report.today.tokens} tokens · ${Number(report.today.credits).toFixed(6)} 积分`,
+            ` · 累计 ${report.total.calls} 次 / ${Number(report.total.credits).toFixed(6)} 积分`,
+            report.top.length ? ` · Top ${report.top[0].label} ${Number(report.top[0].credits).toFixed(6)}` : '',
+          ].join('')
 
       const freshLine = !fresh ? null : h('div', { style: { ...css.mono, marginTop: '8px', wordBreak: 'break-all' } },
         `新密钥（只显示这一次）：${fresh}`,
@@ -1707,11 +1976,83 @@ window.__ModuleLoader__.load({
         '把它发给客户；插件只存哈希，丢了只能重新建一把。',
       )
 
+      /**
+       * The text a seller actually pastes into WeChat. Kept next to the panel
+       * so the price and the URL in it cannot drift from what the proxy enforces.
+       */
+      const inviteFor = (key, label, pricing) => {
+        const base = sale?.publicUrl || (sale?.urls ?? [])[0] || `http://127.0.0.1:${sale?.port ?? 8890}/v1`
+        const price = pricing ?? sale?.pricing ?? { input: 1.5, output: 6 }
+        const model = sale?.keys?.find((k) => k.models?.length)?.models?.[0] ?? 'local/…'
+        const shown = key ?? 'sk-（创建时显示一次）'
+        return [
+          `模型接口（${label || '客户'}）：`,
+          '',
+          '```',
+          `BASE_URL=${base}`,
+          `API_KEY=${shown}`,
+          '```',
+          '',
+          'curl 试一下（一行就够）：',
+          '',
+          '```bash',
+          `curl -X POST ${base}/chat/completions -H 'authorization: Bearer ${shown}' -H 'content-type: application/json' -d '{"model":"${model}","messages":[{"role":"user","content":"你好"}]}'`,
+          '```',
+          '',
+          `计费：输入 ${price.input} 积分 / 百万 token，输出 ${price.output} 积分 / 百万 token（1 元 = 10 积分）。`,
+          'OpenAI 兼容：base_url 填 BASE_URL、api_key 填 API_KEY，SDK 不用改。',
+          '响应头 x-sale-credits 是本次花费、x-sale-balance 是剩余积分；GET /v1/me 查余额与用量。',
+          '有速率限制时，响应头 x-ratelimit-limit / x-ratelimit-remaining / x-ratelimit-reset 告诉你还能打多少、多久恢复；429 另带 retry-after。',
+          '对账：GET /v1/statement 直接返回这份对账单（Markdown），或者打开 /account 粘贴密钥自助查看。',
+          sale?.topupNote ? `充值：${sale.topupNote}` : '充值：联系卖家（余额不足时接口会返回 402 并附上充值方式）',
+        ].join('\n')
+      }
+
+      const copyText = (text) => {
+        // Older webviews ship no clipboard API; the textarea stays selectable.
+        const clip = typeof navigator === 'undefined' ? null : navigator.clipboard
+        if (!clip || typeof clip.writeText !== 'function') {
+          return setNotice('浏览器没有剪贴板权限，请手动选中上面的文本复制')
+        }
+        void clip.writeText(text).then(
+          () => setNotice('接入说明已复制'),
+          () => setNotice('复制失败，请手动选中文本'),
+        )
+      }
+
       const keyRow = (entry) => h('div', { key: entry.id, style: css.row },
         h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
           h('div', null, entry.label || '未命名'),
-          h('div', { style: css.mono }, `${entry.prefix}… · ${tokenText(entry)}`),
+          h('div', { style: css.mono }, `${entry.prefix}… · ${tokenText(entry)} · 余额 ${money(entry.credits)}`),
+          h('div', { style: css.mono }, [
+            entry.rpm ? `限 ${entry.rpm} 次/分` : '不限速',
+            // Live count first: seeing 2/2 explains a 429 without a log dive.
+            entry.concurrency ? ` · 并发 ${entry.inflight ?? 0}/${entry.concurrency}` : entry.inflight ? ` · 在途 ${entry.inflight}` : '',
+            ` · 上次 ${Number(entry.lastCost ?? 0).toFixed(6)} 积分`,
+            entry.lastCost && entry.credits != null
+              ? ` · 约还能跑 ${Math.floor(Number(entry.credits) / Math.max(entry.lastCost, 1e-9))} 次`
+              : '',
+            entry.quota == null
+              ? ''
+              : ` · 本周期 ${Number(entry.spent ?? 0).toFixed(6)} / ${Number(entry.quota).toFixed(6)} 积分`,
+            entry.dailyQuota == null
+              ? ''
+              : ` · 今日 ${Number(entry.dailySpent ?? 0).toFixed(6)} / ${Number(entry.dailyQuota).toFixed(6)} 积分（${entry.dailyDay ?? ''}）`
+          ].join('')),
         ),
+        h('button', { style: css.btn(false), onClick: () => setInvite({ key: entry.prefix + '…', label: entry.label }) }, '说明'),
+        h('button', {
+          style: css.btn(false),
+          onClick: () => {
+            void call({ op: 'saleStatement', id: entry.id }).then((r) => {
+              if (r?.ok) return setStatement({ label: entry.label || '未命名', text: r.statement })
+              setNotice(r?.error || '取对账单失败')
+            })
+          },
+        }, '对账单'),
+        entry.quota == null ? null : h('button', { style: css.btn(false), onClick: () => resetQuota(entry) }, '归零'),
+        h('button', { style: css.btn(false), onClick: () => topUp(entry, 100) }, '+100'),
+        h('button', { style: css.btn(false), onClick: () => topUp(entry, -100) }, '−100'),
         h('button', { style: css.btn(false), onClick: () => flip(entry) }, entry.disabled ? '启用' : '停用'),
         h('button', { style: css.btn(false), onClick: () => drop(entry) }, '删除'),
       )
@@ -1727,6 +2068,27 @@ window.__ModuleLoader__.load({
           h('span', { style: css.mono }, sale?.enabled ? `正在监听 :${sale.port}` : '没有监听'),
         ),
         notice ? h('div', { style: { color: 'var(--dsw-alias-label-error, #dc2626)', marginBottom: '10px' } }, String(notice)) : null,
+        report ? h('div', { style: { ...css.mono, marginBottom: '12px' } }, reportText) : null,
+        report?.top?.length
+          ? h('div', { style: { ...css.mono, marginBottom: '12px' } },
+              ...report.top.slice(0, 3).map((row) =>
+                h('div', { key: row.keyId, style: { marginBottom: '2px' } },
+                  `${row.label || row.prefix} ${sparkline(row.days)} ${Number(row.credits).toFixed(6)} 积分`,
+                ),
+              ),
+            )
+          : null,
+        h('div', { style: { marginBottom: '10px' } },
+          h('button', { style: css.btn(false), disabled: !ledger.length, onClick: exportCsv }, '导出流水 CSV'),
+          h('button', { style: { ...css.btn(false), marginLeft: '8px' }, onClick: backupAll }, '备份全部数据'),
+        ),
+        sale?.catalog?.length
+          ? h('div', { style: { ...css.mono, marginBottom: '10px' } },
+              '可售模型（/v1/models 返回同一份）：',
+              h('br'),
+              sale.catalog.map((m) => m.id + (m.ready ? '（在跑）' : '（已停止）')).join('  ·  '),
+            )
+          : null,
         sale?.enabled
           ? h('div', { style: { ...css.mono, marginBottom: '14px' } },
               '给客户的地址：',
@@ -1734,6 +2096,58 @@ window.__ModuleLoader__.load({
               (sale.urls ?? []).join('  '),
             )
           : null,
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '10px', alignItems: 'center' } },
+          h('input', {
+            value: publicUrl,
+            placeholder: '对外地址，例如 https://api.example.com/v1（空=本机地址）',
+            onChange: (event) => setPublicUrl(event.target.value),
+            style: { ...css.tierInput, flex: '1 1 auto' },
+          }),
+          h('button', { style: css.btn(false), disabled: busy || publicUrl === (sale?.publicUrl ?? '') , onClick: savePublicUrl }, '保存地址'),
+        ),
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px', alignItems: 'center' } },
+          h('input', {
+            value: saleNote,
+            placeholder: '客户余额不足时看到的充值方式，例如 微信转账 30 元并备注密钥前缀',
+            onChange: (event) => setSaleNote(event.target.value),
+            style: { ...css.tierInput, flex: '1 1 auto' },
+          }),
+          h('button', { style: css.btn(false), disabled: busy || saleNote === (sale?.topupNote ?? ''), onClick: saveSaleNote }, '保存说明'),
+        ),
+        h('div', { style: { ...css.mono, marginBottom: '6px' } }, `默认价格：输入 ${sale?.pricing?.input ?? 1.5} · 输出 ${sale?.pricing?.output ?? 6} 积分 / 百万 token（1 元 = 10 积分）`),
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px' } },
+          h('input', {
+            value: pricing.input,
+            placeholder: String(sale?.pricing?.input ?? 1.5),
+            onChange: (event) => setPricing((current) => ({ ...current, input: event.target.value })),
+            style: { ...css.tierInput, width: '96px' },
+          }),
+          h('input', {
+            value: pricing.output,
+            placeholder: String(sale?.pricing?.output ?? 6),
+            onChange: (event) => setPricing((current) => ({ ...current, output: event.target.value })),
+            style: { ...css.tierInput, width: '96px' },
+          }),
+          h('button', {
+            style: css.btn(false),
+            disabled: busy || pricing.input === '' || pricing.output === '',
+            onClick: savePricing,
+          }, '改价'),
+        ),
+        h('div', { style: { ...css.mono, marginBottom: '6px' } },
+          `按需启动：${sale?.autoStart ? '开' : '关'} · 客户请求一个停着的模型时自动加载（显卡被别的模型占着就返回 503 gpu_busy）`,
+        ),
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px' } },
+          h('button', { style: css.btn(false), disabled: busy, onClick: toggleAutoStart }, sale?.autoStart ? '关闭按需启动' : '开启按需启动'),
+        ),
+        h('div', { style: { ...css.mono, marginBottom: '6px' } },
+          `试用：${sale?.trial?.enabled ? '开放' : '关闭'} · 已发 ${sale?.trial?.issued ?? 0} 把 · 每把送 ${sale?.trial?.credits ?? 0.5} 积分（日上限 ${sale?.trial?.dailyQuota ?? 0.1} · ${sale?.trial?.rpm ?? 5} 次/分）`,
+        ),
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px', alignItems: 'center', flexWrap: 'wrap' } },
+          h('button', { style: css.btn(false), disabled: busy, onClick: toggleTrial }, sale?.trial?.enabled ? '关闭试用' : '开放在线试用'),
+          sale?.trial?.issued ? h('button', { style: css.btn(false), onClick: resetTrials }, '清空领取记录') : null,
+          h('span', { style: css.mono }, `curl -X POST ${String(sale?.publicUrl || (sale?.urls ?? [])[0] || '').replace(/\/v1$/, '')}/v1/trial -H 'content-type: application/json' -d '{"email":"you@example.com"}'`),
+        ),
         h('div', { style: { display: 'flex', gap: '8px', marginBottom: '10px' } },
           h('input', {
             value: label,
@@ -1742,12 +2156,120 @@ window.__ModuleLoader__.load({
             onKeyDown: (event) => { if (event.key === 'Enter') create() },
             style: { ...css.tierInput, flex: '1 1 auto' },
           }),
+          h('input', {
+            value: credits,
+            placeholder: '余额，空=不限',
+            onChange: (event) => setCredits(event.target.value),
+            style: { ...css.tierInput, width: '120px' },
+          }),
+          h('input', {
+            value: rpm,
+            placeholder: '次/分，空=不限',
+            onChange: (event) => setRpm(event.target.value),
+            style: { ...css.tierInput, width: '120px' },
+          }),
+          h('input', {
+            value: quota,
+            placeholder: '额度/周期，空=不限',
+            onChange: (event) => setQuota(event.target.value),
+            style: { ...css.tierInput, width: '130px' },
+          }),
+          h('input', {
+            value: daily,
+            placeholder: '日额度，空=不限',
+            onChange: (event) => setDaily(event.target.value),
+            style: { ...css.tierInput, width: '120px' },
+          }),
+          h('input', {
+            value: concurrent,
+            placeholder: '并发，空=不限',
+            onChange: (event) => setConcurrent(event.target.value),
+            style: { ...css.tierInput, width: '110px' },
+          }),
           h('button', { style: css.btn(false), disabled: busy, onClick: create }, '新建密钥'),
         ),
         freshLine,
+        fresh
+          ? h('div', { style: { marginTop: '8px', marginBottom: '12px' } },
+              h('div', { style: { ...css.mono, marginBottom: '6px' } }, '客户接入说明：'),
+              h('textarea', {
+                readOnly: true,
+                value: inviteFor(fresh, label || '客户'),
+                rows: 14,
+                style: { ...css.tierInput, width: '100%', fontFamily: 'monospace', fontSize: '12px' },
+              }),
+              h('button', { style: css.btn(false), onClick: () => copyText(inviteFor(fresh, label || '客户')) }, '复制说明'),
+            )
+          : null,
+        invite
+          ? h('div', { style: { marginTop: '10px', marginBottom: '12px' } },
+              h('div', { style: { ...css.mono, marginBottom: '6px' } }, `接入说明（${invite.label || '客户'}）：`),
+              h('textarea', {
+                readOnly: true,
+                value: inviteFor(invite.key, invite.label),
+                rows: 14,
+                style: { ...css.tierInput, width: '100%', fontFamily: 'monospace', fontSize: '12px' },
+              }),
+              h('button', { style: css.btn(false), onClick: () => copyText(inviteFor(invite.key, invite.label)) }, '复制说明'),
+              h('button', { style: { ...css.btn(false), marginLeft: '8px' }, onClick: () => setInvite(null) }, '关闭'),
+            )
+          : null,
+        statement
+          ? h('div', { style: { marginTop: '10px', marginBottom: '12px' } },
+              h('div', { style: { ...css.mono, marginBottom: '6px' } }, `对账单（${statement.label}）：`),
+              h('textarea', {
+                readOnly: true,
+                value: statement.text,
+                rows: 16,
+                style: { ...css.tierInput, width: '100%', fontFamily: 'monospace', fontSize: '12px' },
+              }),
+              h('button', { style: css.btn(false), onClick: () => copyText(statement.text) }, '复制对账单'),
+              h('button', { style: { ...css.btn(false), marginLeft: '8px' }, onClick: () => setStatement(null) }, '关闭'),
+            )
+          : null,
         keys.length
-          ? h('div', null, keys.map(keyRow))
+          ? h('div', null,
+              h('input', {
+                value: topupNote,
+                placeholder: '充值备注，例如 微信转账 30 元（下一笔充值会记上）',
+                onChange: (event) => setTopupNote(event.target.value),
+                style: { ...css.tierInput, width: '100%', marginBottom: '8px' },
+              }),
+              keys.map(keyRow),
+            )
           : h('div', { style: css.empty }, '还没有客户密钥。新建一把，把它发给对方就能按量调用。'),
+        (sale?.topups ?? []).length
+          ? h('div', { style: { marginTop: '14px' } },
+              h('div', { style: { ...css.mono, marginBottom: '6px' } }, '收款记录（新→旧）'),
+              ...(sale?.topups ?? []).map((item, index) => h('div', { key: (item.at ?? '') + index, style: css.row },
+                h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
+                  h('div', null, `${item.label || '未命名'} · ${Number(item.credits) > 0 ? '+' : ''}${Number(item.credits ?? 0).toFixed(6)} 积分`),
+                  h('div', { style: css.mono }, [
+                    String(item.at ?? '').replace('T', ' ').slice(0, 19),
+                    item.note ? ' · ' + item.note : '',
+                    item.balance == null ? '' : ' · 余 ' + Number(item.balance).toFixed(6),
+                  ].join('')),
+                ),
+              )),
+            )
+          : null,
+        ledger.length
+          ? h('div', { style: { marginTop: '14px' } },
+              h('div', { style: { ...css.mono, marginBottom: '6px' } }, '最近调用（新→旧）'),
+              ...ledger.map((item, index) => h('div', { key: (item.at ?? '') + index, style: css.row },
+                h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
+                  h('div', null, `${item.label || item.prefix || '未命名'} · ${item.model || '未指定模型'}`),
+                  h('div', { style: css.mono }, [
+                    String(item.at ?? '').slice(11, 19),
+                    ` · ${item.promptTokens}→${item.completionTokens} tokens`,
+                    item.stream ? ' · 流式' : '',
+                    ' · 扣 ' + Number(item.credits ?? 0).toFixed(6),
+                    item.balance == null ? ' · 不计量' : ' · 余 ' + Number(item.balance).toFixed(6),
+                  ].join('')),
+                ),
+              )),
+            )
+          : null,
       )
     }
 
