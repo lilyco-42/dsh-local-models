@@ -290,4 +290,23 @@ GET  /v1/me                → requests 1，last_cost 0.001025
 GET  / (不带 key)           → 401 missing_key
 ```
 
-重跑是幂等的：运行时与模型都在时直接跳过，可以放进 systemd 的 `ExecStart`。
+重跑是幂等的：运行时与模型都在时直接跳过，可以放进 systemd 的 `ExecStart`。## 开张前自检：`--smoke`
+
+面板里有一个「自检一次」按钮，终端里对应的是：
+
+```bash
+node tools/serve-sale.mjs --store ~/.dsh-sale/local-models --port 8890 \
+  --server-exe ~/.dsh-sale/local-models/bin/llama-server --start m_sale_qwen3_17b --smoke
+```
+
+```text
+ok   售卖端口 - 端口 8890
+ok   模型在跑 - Qwen3-1.7B-Q4_K_M.gguf
+ok   发一把临时密钥 - sk-…（余额 1 积分，用完即删）
+ok   真实调用 - HTTP 200 · 812 ms · 首字节 812 ms · 心跳 0 次
+ok   流式内容 - 收到 SSE 数据帧
+ok   计费 - 调用 1 次 · 扣 0.001395 积分 · 余 0.998605
+ok   流水 - 5→7 tokens · local/m_sale_qwen3_17b
+```
+
+任一步 `FAIL` 退出码 1——可以直接接进 systemd timer 或监控脚本；成功退出 0，不会留下临时密钥。
