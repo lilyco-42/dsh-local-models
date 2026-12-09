@@ -488,6 +488,28 @@ const NON_CHAT_MODEL = /embed|rerank|tts|asr|whisper|sdxl|flux|lyria|bge|clip|co
  * next attempt resumes. The table is the same one install.sh offers, so the
  * panel and the installer never disagree.
  */
+/**
+ * The catalog note is Chinese prose with a size prefix. The client shows the
+ * size itself, so what is left is a one-line reason to pick this model — and
+ * that sentence has to exist in the reader's language too. Tagging it keeps
+ * the table readable while giving the panel something to translate.
+ */
+const CATALOG_TAGS = {
+  '最快，用于验证链路': 'fast',
+  '通用小模型': 'general',
+  '推荐起步': 'starter',
+  '8 GB 内存可跑': 'mem8',
+  '需 16 GB 内存': 'mem16',
+  '需 32 GB 内存': 'mem32',
+  'MoE，激活 3B': 'moe',
+  '写代码': 'code',
+  '带推理': 'reasoning',
+  '多模态': 'multimodal',
+}
+
+/** The part of a catalog note after the size prefix, e.g. `4.7 GB · 写代码`. */
+const noteSuffix = (note) => String(note ?? '').replace(/^[\d.]+\s*(GB|MB)\s*·?\s*/i, '').trim()
+
 const CATALOG = `
 qwen3-0.6b|unsloth/Qwen3-0.6B-GGUF|Qwen3-0.6B-Q4_K_M.gguf|396705472|0.4 GB · 最快，用于验证链路
 qwen3-1.7b|unsloth/Qwen3-1.7B-GGUF|Qwen3-1.7B-Q4_K_M.gguf|1107409472|1.1 GB · 通用小模型
@@ -1814,6 +1836,7 @@ export function apply(ctx, config = {}) {
           file: entry.file,
           bytes: entry.bytes,
           note: entry.note,
+          tag: CATALOG_TAGS[noteSuffix(entry.note)] ?? '',
           downloaded: onDisk.has(entry.file),
           registered: registered.has(entry.file),
           progress: live
