@@ -1,0 +1,32 @@
+{
+  "models": [
+    {
+      "id": "m_601885c6-48c6-4f04-b741-a2c1e9ad00b5",
+      "path": "/home/lilyco/文档/deepseek-harness/default-workspace/lyco开发/models/Qwen3-1.7B-Q4_K_M.gguf",
+      "name": "Qwen3-1.7B-Q4_K_M.gguf",
+      "addedAt": 1796813943896,
+      "port": 8400,
+      "architecture": "qwen3",
+      "sizeBytes": 1107409472,
+      "contextTrain": 40960,
+      "launch": {
+        "contextSize": 32768,
+        "kvType": "q4_0",
+        "gpuLayers": 28,
+        "mmproj": null,
+        "tiers": [
+          4096,
+          8192,
+          16384,
+          32768
+        ],
+        "maxContext": 40960,
+        "nativeContext": 40960,
+        "kvBytesPerToken": 32256,
+        "disableThinking": false,
+        "mmprojAvailable": null
+      }
+    }
+  ],
+  "currentId": null
+}

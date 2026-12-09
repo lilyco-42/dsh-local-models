@@ -24,6 +24,10 @@ import { kvBytesPerToken, readGguf } from './gguf.js'
 
 const execFileAsync = promisify(execFile)
 
+// Exported for tests: the release table is a pure function, and the only way to
+// check every platform without owning every platform is to call it directly.
+export { runtimeAssetName, runtimeAssetPattern }
+
 /** Host services this plugin reads. */
 export const inject = ['webServer']
 

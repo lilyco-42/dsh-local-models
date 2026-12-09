@@ -133,7 +133,7 @@ config:
 
 ### 非 NVIDIA 显卡
 
-显存探测支持 `nvidia-smi`、`rocm-smi`（AMD APU / dGPU，实测 780M 报 6.3–7.1 GB 预算）、以及拿系统内存兜底的 CPU 路径。想强制某种后端：
+显存探测支持 `nvidia-smi`、`rocm-smi`（AMD APU / dGPU，实测 780M 报 6.3–7.1 GB 预算）、macOS 的统一内存（`totalMem × 0.65`，`source: unified-memory`，后端 metal），以及拿系统内存兜底的 CPU 路径。想强制某种后端：
 
 ```yaml
 config:
