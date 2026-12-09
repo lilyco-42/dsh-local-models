@@ -55,6 +55,12 @@
         saleMaxInflight: 0
         # 跨域来源：浏览器直连时填 https://app.example.com 或 *.example.com，逗号分隔。空 = 不允许浏览器调用。
         saleCors: ''
+        # 新订单通知：客户在 /buy 下单后 POST 到这个地址（ntfy / Bark / 自己的脚本）。空 = 不通知。
+        # 单次尝试、6 秒超时、失败不影响客户下单；载荷里没有密钥，邮箱已打码。
+        saleNotifyUrl: ''
+        # json = 给程序看（event/order/confirm），text = 给手机看（一行中文）。
+        saleNotifyFormat: 'json'
+        saleNotifyTimeoutMs: 6000
         # SSE 心跳：上游静默超过这个毫秒数就补一个注释帧，防止反代把连接掐断（0 = 关）
         saleHeartbeatMs: 15000
         # 自助购买页（/buy）：客户选套餐下单，卖家在面板确认收款后才生成密钥。

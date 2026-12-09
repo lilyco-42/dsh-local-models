@@ -585,3 +585,13 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 顺手对齐计费头：插件写 `x-sale-credits`/`x-sale-balance`，文档与 `/try` 页曾写 `x-lain42-*`（那是另一套自营网关的名字）。现在 CORS 暴露列表两套都有，页面只用真实名字。
 - 实测（公网 `https://dev.lain42.top/sale/`）：下单 `ORDMXG7G75J-566R` → `--orders` 看到 pending → `--confirm` 变 paid → `/health` 仍 `ready 1`（模型没被杀）→ 客户取到 `sk-ePB_9Xs…` → 调用 200、`x-sale-credits: 0.001002`、`x-sale-balance: 9.996853` → 第二次取密钥返回「已经显示过了」。
 - 单测 `test/reclaim-owner.test.mjs` 2 条：主人活着时记录与进程都在；主人已死则清记录（用 `spawn(process.execPath, ['-e', 'setTimeout…'])` 造两个可控 pid）。
+### 新订单通知：一条 webhook，而不是轮询
+
+- 问题：客户在 `/buy` 自助下单后，卖家只能靠面板轮询或 `--orders` 才知道钱到了；夜里三点到账，早上才发现。
+- 做法：`saleNotifyUrl`（面板「新订单通知」框 / CLI `--notify`），下单成功后 `void notifyOrder(...)` 发一次 POST；`saleNotifyFormat` 选 json 或 text，`saleNotifyTimeoutMs` 默认 6 秒。
+- 刻意的三件事：**不重试**（卖家宁可漏一条，也不要一串重试把 webhook 打进限流）、**超时短**（`AbortSignal.timeout`）、**不阻塞**（`void … .catch(() => {})`，通知失败不能变成客户的下单失败）。
+- 载荷只带订单本身：`id`、`credits`、`yuan`、打码邮箱、`--confirm <id>`、站点。密钥与余额永远不进通知——webhook 往往是第三方（ntfy 公共 topic、Bark 服务器）。
+- `maskEmail` 是导出函数并单测：`pa***@example.com`；没有 `@` 时只留前两位。
+- `saleNotifyLast` 落盘（`at/ok/status/error/ms`），面板一行「上次 13:43:36 ✓」把「我到底配没配对」变成可见事实；`--notify-test` 与真实下单走同一条 `notifyOrder`，测的不是另一段代码。
+- 面板与 CLI 共用 op `saleNotifySet`（校验必须 `^https?://`、空串=关闭、`test` 时用 `TEST-0000` 样单）。
+- 实测两种格式与 `--notify-test`（退出码 0 / 失败 2），见 docs/PUBLIC-SALE.md。

@@ -317,6 +317,18 @@ window.__ModuleLoader__.load({
         'sale.corsLine': '跨域：{value} · 浏览器直连时用，多个来源用逗号分隔，例如 https://app.example.com 或 *.example.com',
         'sale.corsPlaceholder': 'https://app.example.com,*.example.com（空 = 不允许）',
         'sale.saveCors': '保存跨域',
+        'sale.notifyLine': '新订单通知：{state}{last}',
+        'sale.notifyPlaceholder': 'https://ntfy.sh/your-topic 或你自己的 webhook（空 = 关闭）',
+        'sale.notifyFormatJson': '格式：JSON',
+        'sale.notifyFormatText': '格式：纯文本',
+        'sale.saveNotify': '保存通知',
+        'sale.testNotify': '发一条测试',
+        'sale.notifySaved': '新订单会通知到 {url}（{format}）',
+        'sale.notifyCleared': '已关闭新订单通知',
+        'sale.notifyOk': '通知已发出（HTTP {status}，{ms} ms）',
+        'sale.notifyBad': '通知没发出去：{error}',
+        'sale.notifyLast': '上次 {at} {result}',
+        'sale.errNotify': '设置失败',
         'sale.trialLine': '试用：{state} · 已发 {issued} 把 · 每把送 {credits} 积分（日上限 {daily} · {rpm} 次/分）',
         'sale.trialOpen': '开放',
         'sale.trialOff': '关闭试用',
@@ -632,6 +644,18 @@ window.__ModuleLoader__.load({
         'sale.corsLine': 'Origins: {value} · for direct browser calls; separate several with commas, e.g. https://app.example.com or *.example.com',
         'sale.corsPlaceholder': 'https://app.example.com,*.example.com (blank = browsers not allowed)',
         'sale.saveCors': 'Save origins',
+        'sale.notifyLine': 'New-order webhook: {state}{last}',
+        'sale.notifyPlaceholder': 'https://ntfy.sh/your-topic or your own webhook (empty = off)',
+        'sale.notifyFormatJson': 'Format: JSON',
+        'sale.notifyFormatText': 'Format: plain text',
+        'sale.saveNotify': 'Save webhook',
+        'sale.testNotify': 'Send a test',
+        'sale.notifySaved': 'New orders will post to {url} ({format})',
+        'sale.notifyCleared': 'New-order webhook is off',
+        'sale.notifyOk': 'Sent (HTTP {status}, {ms} ms)',
+        'sale.notifyBad': 'The webhook failed: {error}',
+        'sale.notifyLast': 'last {at} {result}',
+        'sale.errNotify': 'could not save it',
         'sale.trialLine': 'Trial: {state} · {issued} issued · {credits} credits each (daily cap {daily} · {rpm} calls/min)',
         'sale.trialOpen': 'open',
         'sale.trialOff': 'Turn the trial off',
@@ -2504,6 +2528,8 @@ window.__ModuleLoader__.load({
 const [queueText, setQueueText] = React.useState('')
       const [buyNote, setBuyNote] = React.useState('')
       const [plansText, setPlansText] = React.useState('')
+      const [notifyUrl, setNotifyUrl] = React.useState('')
+      const [notifyFormat, setNotifyFormat] = React.useState('json')
       const [orders, setOrders] = React.useState([])
       // One paragraph for the morning: today's numbers and who is waiting.
       const [brief, setBrief] = React.useState(null)
@@ -2576,6 +2602,11 @@ const [queueText, setQueueText] = React.useState('')
           setPlansText((current) => current || sale.buy.plans.map((one) => one.credits + ':' + one.yuan).join(', '))
         }
       }, [sale?.buy?.note, sale?.buy?.plans])
+
+      React.useEffect(() => {
+        if (sale?.notify?.url) setNotifyUrl((current) => current || sale.notify.url)
+        if (sale?.notify?.format) setNotifyFormat(sale.notify.format)
+      }, [sale?.notify?.url, sale?.notify?.format])
 
       const toggle = () => {
         setBusy(true)
@@ -2741,6 +2772,27 @@ const [queueText, setQueueText] = React.useState('')
           setNotice(t('sale.corsSet', '跨域来源：{value}', {
             value: r.sale.cors || t('sale.corsNone', '不允许浏览器直接调用'),
           }))
+        })
+      }
+      // The seller should not have to poll for orders: one POST to whatever
+      // their phone already listens to (Bark, ntfy, Server酱, a tiny script).
+      const saveNotify = (test) => {
+        setBusy(true)
+        setNotice(null)
+        void call({ op: 'saleNotifySet', url: notifyUrl.trim(), format: notifyFormat, test: Boolean(test) }).then((r) => {
+          setBusy(false)
+          if (!r.ok) return setNotice(r.error ?? t('sale.errNotify', '设置失败'))
+          setSale((current) => (current ? { ...current, notify: r.notify } : current))
+          if (test) {
+            const last = r.sample ?? r.notify?.last
+            setNotice(last?.ok
+              ? t('sale.notifyOk', '通知已发出（HTTP {status}，{ms} ms）', { status: last.status, ms: last.ms })
+              : t('sale.notifyBad', '通知没发出去：{error}', { error: last?.error || 'no error text' }))
+            return
+          }
+          setNotice(notifyUrl.trim()
+            ? t('sale.notifySaved', '新订单会通知到 {url}（{format}）', { url: notifyUrl.trim(), format: notifyFormat })
+            : t('sale.notifyCleared', '已关闭新订单通知'))
         })
       }
       const toggleAutoStart = () => {
@@ -3244,6 +3296,30 @@ const [queueText, setQueueText] = React.useState('')
             ? t('sale.savePlans', '保存套餐')
             : t('sale.openBuy', '开放自助购买')),
           sale?.buy?.enabled ? h('button', { style: css.btn(false), disabled: busy, onClick: () => saveBuy(false) }, t('sale.close', '关闭')) : null,
+        ),
+        h('div', { style: { ...css.mono, marginBottom: '6px' } },
+          t('sale.notifyLine', '新订单通知：{state}{last}', {
+            state: sale?.notify?.url ? sale.notify.url : t('sale.off', '关闭'),
+            last: sale?.notify?.last
+              ? ' · ' + t('sale.notifyLast', '上次 {at} {result}', {
+                at: new Date(sale.notify.last.at).toLocaleTimeString(),
+                result: sale.notify.last.ok ? '✓' : '✗ ' + (sale.notify.last.error || ''),
+              })
+              : '',
+          }),
+        ),
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px', alignItems: 'center', flexWrap: 'wrap' } },
+          h('input', {
+            value: notifyUrl,
+            placeholder: t('sale.notifyPlaceholder', 'https://ntfy.sh/your-topic 或你自己的 webhook（空 = 关闭）'),
+            onChange: (event) => setNotifyUrl(event.target.value),
+            style: { ...css.tierInput, flex: '1 1 280px' },
+          }),
+          h('button', { style: css.btn(false), disabled: busy, onClick: () => setNotifyFormat(notifyFormat === 'json' ? 'text' : 'json') }, notifyFormat === 'json'
+            ? t('sale.notifyFormatJson', '格式：JSON')
+            : t('sale.notifyFormatText', '格式：纯文本')),
+          h('button', { style: css.btn(false), disabled: busy, onClick: () => saveNotify(false) }, t('sale.saveNotify', '保存通知')),
+          h('button', { style: css.btn(true), disabled: busy || !notifyUrl.trim(), onClick: () => saveNotify(true) }, t('sale.testNotify', '发一条测试')),
         ),
         orders.length
           ? h('div', { style: { marginBottom: '14px' } },

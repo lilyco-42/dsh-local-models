@@ -42,6 +42,9 @@ if (has('help') || has('h')) {
     '  --buy                  open self-service buying at /buy (plans below)',
     '  --buy-note <text>      where to send the money, shown on /buy and the landing page',
     '  --plans <a:b,c:d>      credits:yuan per plan, default 10:1,50:5,200:20',
+    '  --notify <url>         POST new orders here (ntfy.sh, Bark, your own hook)',
+    '  --notify-format <f>    json (default) or text',
+    '  --notify-test          send one sample message after saving the url',
     '  --trial                allow strangers to claim one trial key (POST /v1/trial)',
     '  --trial-credits <n>    credits per trial key, default 0.5',
     '  --trial-daily <n>      daily quota per trial key, default 0.1',
@@ -182,6 +185,27 @@ if (flag('key')) {
     process.exit(1)
   }
   console.log('key (shown once):', made.key)
+}
+
+// The seller's phone, not this terminal, is where new orders should land.
+if (has('notify') || flag('notify-format') || has('notify-test')) {
+  const saved = await ask({
+    op: 'saleNotifySet',
+    url: flag('notify') ?? '',
+    format: flag('notify-format') ?? 'json',
+    test: has('notify-test'),
+  })
+  if (!saved.ok) {
+    console.error('could not save the webhook:', saved.error ?? 'unknown error')
+    process.exit(1)
+  }
+  console.error('webhook:', saved.notify?.url || '(off)', 'format', saved.notify?.format)
+  if (has('notify-test')) {
+    const last = saved.sample ?? saved.notify?.last
+    if (last?.ok) console.error('test notification sent: HTTP', last.status, last.ms + 'ms')
+    else console.error('test notification failed:', last?.error ?? 'no error text')
+    if (!last?.ok) process.exit(2)
+  }
 }
 
 const state = (await ask({ op: 'sale' })).sale
