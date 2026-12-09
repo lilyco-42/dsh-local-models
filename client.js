@@ -77,6 +77,55 @@ window.__ModuleLoader__.load({
         'diag.copy': '复制',
         'diag.download': '下载 .md',
         'diag.close': '关闭',
+        'browse.title': '选择位置',
+        'browse.up': '上一级',
+        'browse.drives': '盘符',
+        'browse.home': '主目录',
+        'browse.close': '关闭',
+        'browse.loading': '读取中…',
+        'browse.empty': '这里没有文件夹，也没有 .gguf 文件。',
+        'role.chat': '对话模型',
+        'role.projector': '视觉投影器',
+        'role.embedding': '嵌入模型',
+        'fits.all': '可以全量放显存',
+        'fits.some': '放不下全部层',
+        'fits.unknown': '无法估算',
+        'field.arch': '架构',
+        'field.size': '大小',
+        'field.layers': '层数',
+        'field.native': '原生上下文',
+        'field.ctx': '推荐上下文',
+        'field.kv': 'KV 类型',
+        'field.modelKv': '模型 + KV',
+        'hint.kvStride': '（每 {stride} 层 1 层有 KV，共 {layers} 层）',
+        'hint.budget': '（{name}可用预算 {gb} GB，来源 {source}{backend}，另留 {reserve} MiB 给系统与计算缓冲区）',
+        'proj.found': '发现的视觉投影器',
+        'proj.mismatch': '  （维度不匹配）',
+        'shards.found': '发现 {n} 个分片文件',
+        'adapters.found': '发现 {n} 个 LoRA 适配器（需手动启用，不默认挂载）',
+        'add.already': '这个模型已经在列表里了',
+        'add.confirm': '确认后即可在列表里启动',
+        'notice.saved': '已保存，重启模型后生效',
+        'err.kNumber': '请输入大于 0 的数字（单位 K）',
+        'diag.noClipboard': '浏览器没有剪贴板权限，请手动选中文本复制',
+        'diag.copied': '诊断报告已复制',
+        'diag.failed': '复制失败，请手动选中文本',
+        'diag.downloaded': '诊断报告已下载',
+        'provider.profile': '这个 profile 无法自动接入模型选择器：{error}。模型仍可通过卡片上的 /v1 地址直接调用。',
+        'picker.custom': '自定义…',
+        'toggle.on': '开启',
+        'toggle.off': '关闭',
+        'toggle.none': '无投影器',
+        'lan.title': '局域网',
+        'lan.on': '已开启',
+        'lan.off': '仅本机',
+        'lan.aria': '局域网访问',
+        'notice.copied': '已复制到剪贴板',
+        'sale.topupNote': '充值备注，例如 微信转账 30 元（下一笔充值会记上）',
+        'sale.noKeys': '还没有客户密钥。新建一把，把它发给对方就能按量调用。',
+        'sale.balanceInline': ' · 余 {n}',
+        'sale.unmeteredInline': ' · 不计量',
+        'sale.recent': '最近调用（新→旧）',
         'market.cancel': '取消',
         'market.registered': '已在列表',
         'market.downloaded': '已下载 · 未登记',
@@ -196,6 +245,96 @@ window.__ModuleLoader__.load({
         'sale.forever': '永久',
         'sale.daysLeft': '剩 {days} 天',
         'sale.expired': '已过期',
+        'sale.errExtend': '续期失败',
+        'sale.madeForever': '已改为永久',
+        'sale.extended': '已延长 {days} 天',
+        'sale.noClipboard': '浏览器没有剪贴板权限，请手动选中上面的文本复制',
+        'sale.copied': '接入说明已复制',
+        'sale.copyFailed': '复制失败，请手动选中文本',
+        'sale.rowMeta': '{prefix}… · {usage} · 余额 {balance}',
+        'sale.rpmLimit': '限 {n} 次/分',
+        'sale.noRpmLimit': '不限速',
+        'sale.concurrency': ' · 并发 {live}/{max}',
+        'sale.inflight': ' · 在途 {n}',
+        'sale.lastCost': ' · 上次 {credits} 积分',
+        'sale.runsLeft': ' · 约还能跑 {n} 次',
+        'sale.periodQuota': ' · 本周期 {spent} / {quota} 积分',
+        'sale.dayQuota': ' · 今日 {spent} / {quota} 积分（{day}）',
+        'sale.onlyModels': ' · 仅 {models}',
+        'sale.actionInvite': '说明',
+        'sale.errStatement': '取对账单失败',
+        'sale.actionStatement': '对账单',
+        'sale.actionExtend30': '续 30 天',
+        'sale.actionForever': '永久',
+        'sale.actionReset': '归零',
+        'sale.actionRotate': '换一把',
+        'sale.actionEnable': '启用',
+        'sale.actionDisable': '停用',
+        'sale.actionDelete': '删除',
+        'sale.intro': '打开后插件在 salePort 上监听，客户拿各自的密钥调用 /v1；密钥转发时被换成模型自己的密钥，客户永远看不到它。',
+        'sale.switching': '正在切换…',
+        'sale.stopSelling': '停止对外销售',
+        'sale.startSelling': '开始对外销售',
+        'sale.listening': '正在监听 :{port}',
+        'sale.notListening': '没有监听',
+        'sale.topRow': '{label} {spark} {credits} 积分',
+        'sale.exportCsv': '导出流水 CSV',
+        'sale.backupAll': '备份全部数据',
+        'sale.cancelImport': '取消导入',
+        'sale.importBackup': '导入备份',
+        'sale.restoreHint': '把备份 JSON 贴进来（只恢复密钥、充值记录、价格与试用设置，模型不动）：',
+        'sale.importAction': '导入',
+        'sale.copyBrief': '复制简报',
+        'sale.catalogTitle': '可售模型（/v1/models 返回同一份）：',
+        'sale.modelReady': '（在跑）',
+        'sale.modelStopped': '（已停止）',
+        'sale.addressesTitle': '给客户的地址：',
+        'sale.publicPlaceholder': '对外地址，例如 https://api.example.com/v1（空=本机地址）',
+        'sale.saveAddress': '保存地址',
+        'sale.notePlaceholder': '客户余额不足时看到的充值方式，例如 微信转账 30 元并备注密钥前缀',
+        'sale.saveNote': '保存说明',
+        'sale.defaultPrice': '默认价格：输入 {input} · 输出 {output} 积分 / 百万 token（1 元 = 10 积分）',
+        'sale.savePrice': '改价',
+        'sale.autoStartLine': '按需启动：{state} · 客户请求一个停着的模型时自动加载（显卡被别的模型占着就返回 503 gpu_busy）',
+        'sale.on': '开',
+        'sale.off': '关闭',
+        'sale.autoStartOff': '关闭按需启动',
+        'sale.autoStartOn': '开启按需启动',
+        'sale.queueLine': '同时在途：{max}{live} · 满了给 503 queue_full，本机只有一张显卡时建议 1–2',
+        'sale.queueLive': ' · 当前 {n}',
+        'sale.zeroUnlimited': '0 = 不限',
+        'sale.saveLimit': '保存上限',
+        'sale.smoking': '自检中…',
+        'sale.runSmoke': '自检一次',
+        'sale.smokeAllOk': '全部通过 · 扣了 {credits} 积分（临时密钥已删）',
+        'sale.smokeBad': '有一步没过，见下面',
+        'sale.smokeHint': '用临时密钥真实调用一次，检查端口/计费/流水',
+        'sale.corsLine': '跨域：{value} · 浏览器直连时用，多个来源用逗号分隔，例如 https://app.example.com 或 *.example.com',
+        'sale.corsPlaceholder': 'https://app.example.com,*.example.com（空 = 不允许）',
+        'sale.saveCors': '保存跨域',
+        'sale.trialLine': '试用：{state} · 已发 {issued} 把 · 每把送 {credits} 积分（日上限 {daily} · {rpm} 次/分）',
+        'sale.trialOpen': '开放',
+        'sale.trialOff': '关闭试用',
+        'sale.trialOn': '开放在线试用',
+        'sale.trialReset': '清空领取记录',
+        'sale.buyLine': '自助购买：{state} · 待确认 {pending} · 已售 {paid} · 页面 {page}/buy',
+        'sale.buyNotePlaceholder': '付款说明，例如 微信转账后把订单号发我',
+        'sale.plansPlaceholder': '套餐 积分:元，例如 10:1, 50:5',
+        'sale.savePlans': '保存套餐',
+        'sale.openBuy': '开放自助购买',
+        'sale.close': '关闭',
+        'sale.ordersTitle': '订单（新→旧）',
+        'sale.orderRow': '{id} · {email} · {credits} 积分 / {yuan} 元 · {status}',
+        'sale.confirmPayment': '确认收款',
+        'sale.actionCancel': '取消',
+        'sale.labelPlaceholder': '客户名，例如 老王',
+        'sale.creditsPlaceholder': '余额，空=不限',
+        'sale.rpmPlaceholder': '次/分，空=不限',
+        'sale.quotaPlaceholder': '额度/周期，空=不限',
+        'sale.dailyPlaceholder': '日额度，空=不限',
+        'sale.concurrentPlaceholder': '并发，空=不限',
+        'sale.expiryPlaceholder': '有效期（天），空=永久',
+        'sale.allowPlaceholder': '可用模型，例如 local/*，空=全部',
       },
       en: {
         'panel.label': 'Local models',
@@ -243,6 +382,55 @@ window.__ModuleLoader__.load({
         'diag.copy': 'Copy',
         'diag.download': 'Download .md',
         'diag.close': 'Close',
+        'browse.title': 'Pick a folder',
+        'browse.up': 'Up',
+        'browse.drives': 'Drives',
+        'browse.home': 'Home',
+        'browse.close': 'Close',
+        'browse.loading': 'Reading…',
+        'browse.empty': 'No folders and no .gguf files here.',
+        'role.chat': 'chat model',
+        'role.projector': 'vision projector',
+        'role.embedding': 'embedding model',
+        'fits.all': 'fits in VRAM entirely',
+        'fits.some': 'not every layer fits',
+        'fits.unknown': 'cannot estimate',
+        'field.arch': 'Architecture',
+        'field.size': 'Size',
+        'field.layers': 'Layers',
+        'field.native': 'Native context',
+        'field.ctx': 'Recommended context',
+        'field.kv': 'KV type',
+        'field.modelKv': 'Model + KV',
+        'hint.kvStride': '(1 of every {stride} layers carries KV, {layers} layers in total)',
+        'hint.budget': '({name}about {gb} GB available from {source}{backend}, {reserve} MiB kept for the system and compute buffers)',
+        'proj.found': 'Projectors found',
+        'proj.mismatch': '  (dimensions do not match)',
+        'shards.found': '{n} shard files found',
+        'adapters.found': '{n} LoRA adapters found (not mounted by default)',
+        'add.already': 'This model is already in the list',
+        'add.confirm': 'Confirm to add it, then start it from the list',
+        'notice.saved': 'Saved — takes effect when the model restarts',
+        'err.kNumber': 'Enter a number greater than 0 (in K)',
+        'diag.noClipboard': 'This webview has no clipboard access — select the text and copy it by hand',
+        'diag.copied': 'Diagnosis copied',
+        'diag.failed': 'Copy failed — select the text by hand',
+        'diag.downloaded': 'Diagnosis downloaded',
+        'provider.profile': 'This profile cannot register the model picker: {error}. The /v1 address on the card still works.',
+        'picker.custom': 'Custom…',
+        'toggle.on': 'on',
+        'toggle.off': 'off',
+        'toggle.none': 'no projector',
+        'lan.title': 'LAN',
+        'lan.on': 'on',
+        'lan.off': 'this machine only',
+        'lan.aria': 'LAN access',
+        'notice.copied': 'Copied',
+        'sale.topupNote': 'Top-up note, e.g. WeChat transfer 30 yuan (recorded with the next top-up)',
+        'sale.noKeys': 'No customer keys yet. Create one and hand it over — it is metered per call.',
+        'sale.balanceInline': ' · {n} left',
+        'sale.unmeteredInline': ' · unmetered',
+        'sale.recent': 'Recent calls (newest first)',
         'market.cancel': 'Cancel',
         'market.registered': 'Already listed',
         'market.downloaded': 'Downloaded · not listed',
@@ -362,6 +550,96 @@ window.__ModuleLoader__.load({
         'sale.forever': 'never expires',
         'sale.daysLeft': '{days} days left',
         'sale.expired': 'expired',
+        'sale.errExtend': 'Could not extend',
+        'sale.madeForever': 'Now expires never',
+        'sale.extended': 'Extended by {days} days',
+        'sale.noClipboard': 'This webview has no clipboard access — select the text above and copy it by hand',
+        'sale.copied': 'Invite copied',
+        'sale.copyFailed': 'Copy failed — select the text by hand',
+        'sale.rowMeta': '{prefix}… · {usage} · balance {balance}',
+        'sale.rpmLimit': '{n} calls/min',
+        'sale.noRpmLimit': 'no rate limit',
+        'sale.concurrency': ' · {live}/{max} in flight',
+        'sale.inflight': ' · {n} in flight',
+        'sale.lastCost': ' · last call {credits} credits',
+        'sale.runsLeft': ' · about {n} calls left',
+        'sale.periodQuota': ' · {spent} / {quota} credits this period',
+        'sale.dayQuota': ' · {spent} / {quota} credits today ({day})',
+        'sale.onlyModels': ' · only {models}',
+        'sale.actionInvite': 'Invite',
+        'sale.errStatement': 'Could not fetch the statement',
+        'sale.actionStatement': 'Statement',
+        'sale.actionExtend30': '+30 days',
+        'sale.actionForever': 'Never',
+        'sale.actionReset': 'Reset',
+        'sale.actionRotate': 'New secret',
+        'sale.actionEnable': 'Enable',
+        'sale.actionDisable': 'Disable',
+        'sale.actionDelete': 'Delete',
+        'sale.intro': 'Once on, the plugin listens on salePort and each customer calls /v1 with their own key; the key is swapped for the model\'s own key on the way through, so customers never see it.',
+        'sale.switching': 'Switching…',
+        'sale.stopSelling': 'Stop selling',
+        'sale.startSelling': 'Start selling',
+        'sale.listening': 'Listening on :{port}',
+        'sale.notListening': 'Not listening',
+        'sale.topRow': '{label} {spark} {credits} credits',
+        'sale.exportCsv': 'Export ledger CSV',
+        'sale.backupAll': 'Back up everything',
+        'sale.cancelImport': 'Cancel import',
+        'sale.importBackup': 'Import a backup',
+        'sale.restoreHint': 'Paste the backup JSON (restores keys, top-ups, prices and trial settings; models untouched):',
+        'sale.importAction': 'Import',
+        'sale.copyBrief': 'Copy the brief',
+        'sale.catalogTitle': 'Sellable models (same list as /v1/models):',
+        'sale.modelReady': ' (running)',
+        'sale.modelStopped': ' (stopped)',
+        'sale.addressesTitle': 'Addresses to give customers:',
+        'sale.publicPlaceholder': 'Public address, e.g. https://api.example.com/v1 (blank = this machine)',
+        'sale.saveAddress': 'Save address',
+        'sale.notePlaceholder': 'How to pay, shown when a customer runs out — e.g. WeChat transfer 30 yuan, note the key prefix',
+        'sale.saveNote': 'Save note',
+        'sale.defaultPrice': 'Default price: {input} input · {output} output credits per million tokens (1 yuan = 10 credits)',
+        'sale.savePrice': 'Save price',
+        'sale.autoStartLine': 'Start on demand: {state} · a request for a stopped model loads it (returns 503 gpu_busy while another model holds the GPU)',
+        'sale.on': 'on',
+        'sale.off': 'off',
+        'sale.autoStartOff': 'Turn start-on-demand off',
+        'sale.autoStartOn': 'Turn start-on-demand on',
+        'sale.queueLine': 'Shop-wide in flight: {max}{live} · beyond it returns 503 queue_full; 1–2 is right for a single GPU',
+        'sale.queueLive': ' · {n} now',
+        'sale.zeroUnlimited': '0 = unlimited',
+        'sale.saveLimit': 'Save limit',
+        'sale.smoking': 'Checking…',
+        'sale.runSmoke': 'Run a self-check',
+        'sale.smokeAllOk': 'All steps passed · charged {credits} credits (the temporary key is deleted)',
+        'sale.smokeBad': 'One step failed — see below',
+        'sale.smokeHint': 'One real call with a temporary key, checking the port, billing and the ledger',
+        'sale.corsLine': 'Origins: {value} · for direct browser calls; separate several with commas, e.g. https://app.example.com or *.example.com',
+        'sale.corsPlaceholder': 'https://app.example.com,*.example.com (blank = browsers not allowed)',
+        'sale.saveCors': 'Save origins',
+        'sale.trialLine': 'Trial: {state} · {issued} issued · {credits} credits each (daily cap {daily} · {rpm} calls/min)',
+        'sale.trialOpen': 'open',
+        'sale.trialOff': 'Turn the trial off',
+        'sale.trialOn': 'Open the online trial',
+        'sale.trialReset': 'Clear the issued list',
+        'sale.buyLine': 'Self-service: {state} · {pending} pending · {paid} sold · page {page}/buy',
+        'sale.buyNotePlaceholder': 'Payment note, e.g. send me the order id after the transfer',
+        'sale.plansPlaceholder': 'Plans credits:yuan, e.g. 10:1, 50:5',
+        'sale.savePlans': 'Save plans',
+        'sale.openBuy': 'Open self-service buying',
+        'sale.close': 'Close',
+        'sale.ordersTitle': 'Orders (newest first)',
+        'sale.orderRow': '{id} · {email} · {credits} credits / {yuan} yuan · {status}',
+        'sale.confirmPayment': 'Mark paid',
+        'sale.actionCancel': 'Cancel',
+        'sale.labelPlaceholder': 'Customer name, e.g. Wang',
+        'sale.creditsPlaceholder': 'Balance, blank = unlimited',
+        'sale.rpmPlaceholder': 'Calls/min, blank = unlimited',
+        'sale.quotaPlaceholder': 'Quota/period, blank = unlimited',
+        'sale.dailyPlaceholder': 'Daily quota, blank = unlimited',
+        'sale.concurrentPlaceholder': 'Concurrency, blank = unlimited',
+        'sale.expiryPlaceholder': 'Valid for (days), blank = forever',
+        'sale.allowPlaceholder': 'Models, e.g. local/*, blank = all',
       },
     }
 
@@ -738,28 +1016,28 @@ window.__ModuleLoader__.load({
 
       return h('div', { style: { ...css.card, marginTop: '12px' } },
         h('div', { style: { ...css.row, marginBottom: '10px' } },
-          h('div', { style: css.crumb, title: listing?.path || '选择位置' },
-            listing?.path ? listing.path : '选择位置'),
+          h('div', { style: css.crumb, title: listing?.path || t('browse.title', '选择位置') },
+            listing?.path ? listing.path : t('browse.title', '选择位置')),
           h('div', { style: { display: 'flex', gap: '8px', flex: 'none' } },
             listing && listing.parent !== undefined && listing.parent !== null && listing.parent !== ''
-              ? h('button', { style: css.btn(false), onClick: () => go(listing.parent) }, '上一级')
+              ? h('button', { style: css.btn(false), onClick: () => go(listing.parent) }, t('browse.up', '上一级'))
               : null,
             listing && listing.path
-              ? h('button', { style: css.btn(false), onClick: () => go('') }, '盘符')
+              ? h('button', { style: css.btn(false), onClick: () => go('') }, t('browse.drives', '盘符'))
               : null,
             listing && listing.home && listing.path !== listing.home
-              ? h('button', { style: css.btn(false), onClick: () => go(listing.home) }, '主目录')
+              ? h('button', { style: css.btn(false), onClick: () => go(listing.home) }, t('browse.home', '主目录'))
               : null,
-            h('button', { style: css.btn(false), onClick: onClose }, '关闭'),
+            h('button', { style: css.btn(false), onClick: onClose }, t('browse.close', '关闭')),
           ),
         ),
 
         error ? h('div', { style: { ...css.mono, marginBottom: '8px' } }, error) : null,
-        loading ? h('div', { style: css.mono }, '读取中…') : null,
+        loading ? h('div', { style: css.mono }, t('browse.loading', '读取中…')) : null,
 
         entries.length === 0 && !loading
           ? h('div', { style: { ...css.mono, padding: '12px 10px' } },
-              '这里没有文件夹，也没有 .gguf 文件。')
+              t('browse.empty', '这里没有文件夹，也没有 .gguf 文件。'))
           : h('div', { style: { maxHeight: '300px', overflowY: 'auto' } },
               ...entries.map((entry) =>
                 h('button', {
@@ -805,7 +1083,7 @@ window.__ModuleLoader__.load({
      */
     function Preflight({ result, onCancel, onConfirm, busy }) {
       const { info, plan, companions, hardware } = result
-      const roleText = { chat: '对话模型', projector: '视觉投影器', embedding: '嵌入模型' }[info.role]
+      const roleText = { chat: t('role.chat', '对话模型'), projector: t('role.projector', '视觉投影器'), embedding: t('role.embedding', '嵌入模型') }[info.role]
       const gb = (bytes) => `${(bytes / 1024 ** 3).toFixed(2)} GB`
 
       const projector = companions?.projector ?? []
@@ -814,10 +1092,10 @@ window.__ModuleLoader__.load({
       const problems = companions?.problems ?? []
 
       const fitsBadge = plan.fitsEntirely === true
-        ? { text: '可以全量放显存', color: 'var(--dsw-alias-label-success, #16a34a)' }
+        ? { text: t('fits.all', '可以全量放显存'), color: 'var(--dsw-alias-label-success, #16a34a)' }
         : plan.fitsEntirely === false
-          ? { text: '放不下全部层', color: 'var(--dsw-alias-label-error, #dc2626)' }
-          : { text: '无法估算', color: 'var(--dsw-alias-label-caption)' }
+          ? { text: t('fits.some', '放不下全部层'), color: 'var(--dsw-alias-label-error, #dc2626)' }
+          : { text: t('fits.unknown', '无法估算'), color: 'var(--dsw-alias-label-caption)' }
 
       return h('div', { style: { ...css.card, marginTop: '12px' } },
         h('div', { style: { ...css.row, marginBottom: '10px' } },
@@ -826,40 +1104,40 @@ window.__ModuleLoader__.load({
           h('span', { style: { ...css.mono, color: fitsBadge.color, flex: 'none' } }, fitsBadge.text),
         ),
 
-        h(Field, { label: '架构', value: info.architecture, hint: roleText }),
-        h(Field, { label: '大小', value: gb(info.sizeBytes) }),
+        h(Field, { label: t('field.arch', '架构'), value: info.architecture, hint: roleText }),
+        h(Field, { label: t('field.size', '大小'), value: gb(info.sizeBytes) }),
         h(Field, {
-          label: '层数',
+          label: t('field.layers', '层数'),
           value: info.layerCount === null ? null : String(info.layerCount),
-          hint: info.kvStride ? `（每 ${info.kvStride} 层 1 层有 KV，共 ${info.kvLayerCount} 层）` : null,
+          hint: info.kvStride ? t('hint.kvStride', '（每 {stride} 层 1 层有 KV，共 {layers} 层）', { stride: info.kvStride, layers: info.kvLayerCount }) : null,
         }),
-        h(Field, { label: '原生上下文', value: info.contextTrain === null ? null : info.contextTrain.toLocaleString() }),
+        h(Field, { label: t('field.native', '原生上下文'), value: info.contextTrain === null ? null : info.contextTrain.toLocaleString() }),
 
         h('div', { style: { borderTop: '1px solid var(--dsw-alias-border-secondary, rgba(128,128,128,.2))', margin: '10px 0' } }),
 
-        h(Field, { label: '推荐上下文', value: plan.contextSize === null ? null : plan.contextSize.toLocaleString() }),
-        h(Field, { label: 'KV 类型', value: plan.kvType }),
+        h(Field, { label: t('field.ctx', '推荐上下文'), value: plan.contextSize === null ? null : plan.contextSize.toLocaleString() }),
+        h(Field, { label: t('field.kv', 'KV 类型'), value: plan.kvType }),
         // Labelled for what it measures. Compute buffers are extra and are
         // covered by the reserve, so calling this "预计显存" read as a promise
         // the running model then broke by ~0.4 GB.
         h(Field, {
-          label: '模型 + KV',
+          label: t('field.modelKv', '模型 + KV'),
           value: plan.estimatedVramBytes === null ? null : gb(plan.estimatedVramBytes),
           // The source is printed because the budget is no longer always a
           // dedicated card: an AMD APU reports shared memory, and a CPU-only
           // machine reports system RAM. Same number, very different meaning.
           hint: hardware?.vramMiB
-            ? `（${hardware.name ? `${hardware.name} · ` : ''}可用预算 ${(hardware.vramMiB / 1024).toFixed(1)} GB，来源 ${hardware.source}${hardware.backend ? ` / ${hardware.backend}` : ''}，另留 ${hardware.reserveMiB} MiB 给系统与计算缓冲区）`
+            ? t('hint.budget', '（{name}可用预算 {gb} GB，来源 {source}{backend}，另留 {reserve} MiB 给系统与计算缓冲区）', { name: hardware.name ? hardware.name + ' · ' : '', gb: (hardware.vramMiB / 1024).toFixed(1), source: hardware.source, backend: hardware.backend ? ' / ' + hardware.backend : '', reserve: hardware.reserveMiB })
             : null,
         }),
 
         projector.length
           ? h('div', { style: { marginTop: '12px' } },
-              h('div', { style: { ...css.mono, marginBottom: '4px' } }, '发现的视觉投影器'),
+              h('div', { style: { ...css.mono, marginBottom: '4px' } }, t('proj.found', '发现的视觉投影器')),
               ...projector.map((p) =>
                 h('div', { key: p.path, style: { fontSize: '13px' } },
                   `· ${p.name}  ${gb(p.sizeBytes)}`,
-                  p.matches ? '' : h('span', { style: { color: 'var(--dsw-alias-label-error, #dc2626)' } }, '  （维度不匹配）'),
+                  p.matches ? '' : h('span', { style: { color: 'var(--dsw-alias-label-error, #dc2626)' } }, t('proj.mismatch', '  （维度不匹配）')),
                 ),
               ),
             )
@@ -867,12 +1145,12 @@ window.__ModuleLoader__.load({
 
         shards.length
           ? h('div', { style: { marginTop: '8px', ...css.mono } },
-              `发现 ${shards.length} 个分片文件`)
+              t('shards.found', '发现 {n} 个分片文件', { n: shards.length }))
           : null,
 
         adapters.length
           ? h('div', { style: { marginTop: '8px', ...css.mono } },
-              `发现 ${adapters.length} 个 LoRA 适配器（需手动启用，不默认挂载）`)
+              t('adapters.found', '发现 {n} 个 LoRA 适配器（需手动启用，不默认挂载）', { n: adapters.length }))
           : null,
 
         problems.length
@@ -900,7 +1178,7 @@ window.__ModuleLoader__.load({
 
         h('div', { style: { ...css.row, marginTop: '14px' } },
           h('span', { style: css.mono },
-            result.alreadyAdded ? '这个模型已经在列表里了' : '确认后即可在列表里启动'),
+            result.alreadyAdded ? t('add.already', '这个模型已经在列表里了') : t('add.confirm', '确认后即可在列表里启动')),
           h('div', { style: { display: 'flex', gap: '8px' } },
             h('button', { style: css.btn(false), onClick: onCancel },
               result.alreadyAdded ? '关闭' : '取消'),
@@ -1006,7 +1284,7 @@ window.__ModuleLoader__.load({
           }
           setNotice(
             r.needsRestart
-              ? { kind: 'info', text: '已保存，重启模型后生效' }
+              ? { kind: 'info', text: t('notice.saved', '已保存，重启模型后生效') }
               : null,
           )
           refresh()
@@ -1024,7 +1302,7 @@ window.__ModuleLoader__.load({
             return r
           }
           setNotice(r.needsRestart
-            ? { kind: 'info', text: '已保存，重启模型后生效' }
+            ? { kind: 'info', text: t('notice.saved', '已保存，重启模型后生效') }
             : null)
           refresh()
           return r
@@ -1056,7 +1334,7 @@ window.__ModuleLoader__.load({
       const submitCustom = (id) => {
         const k = Number(customK)
         if (!Number.isFinite(k) || k <= 0) {
-          setNotice({ kind: 'error', text: '请输入大于 0 的数字（单位 K）' })
+          setNotice({ kind: 'error', text: t('err.kNumber', '请输入大于 0 的数字（单位 K）') })
           return
         }
         // Whole K, floored, so 1.5 K means 1536 tokens rather than a fraction.
@@ -1177,12 +1455,12 @@ window.__ModuleLoader__.load({
       const copyDiagnosis = () => {
         const clip = typeof navigator === 'undefined' ? null : navigator.clipboard
         if (!clip || typeof clip.writeText !== 'function') {
-          setNotice({ kind: 'text', text: '浏览器没有剪贴板权限，请手动选中文本复制' })
+          setNotice({ kind: 'text', text: t('diag.noClipboard', '浏览器没有剪贴板权限，请手动选中文本复制') })
           return
         }
         void clip.writeText(diagnosis.report).then(
-          () => setNotice({ kind: 'text', text: '诊断报告已复制' }),
-          () => setNotice({ kind: 'error', text: '复制失败，请手动选中文本' }),
+          () => setNotice({ kind: 'text', text: t('diag.copied', '诊断报告已复制') }),
+          () => setNotice({ kind: 'error', text: t('diag.failed', '复制失败，请手动选中文本') }),
         )
       }
       // A file survives a browser tab closing, a clipboard timeout and a
@@ -1197,7 +1475,7 @@ window.__ModuleLoader__.load({
         link.click()
         document.body.removeChild(link)
         URL.revokeObjectURL(href)
-        setNotice({ kind: 'text', text: '诊断报告已下载' })
+        setNotice({ kind: 'text', text: t('diag.downloaded', '诊断报告已下载') })
       }
       const diagnoseBar = h('div', { style: { ...css.row, marginBottom: '10px' } },
         h('button', { style: css.btn(false), onClick: runDiagnose }, t('diag.open', '诊断')),
@@ -1238,7 +1516,7 @@ window.__ModuleLoader__.load({
       // and a menu that never lists it.
       const providerWarning = status?.provider?.ok === false
         ? h('div', { style: { ...css.mono, marginBottom: '10px' } },
-            `这个 profile 无法自动接入模型选择器：${status.provider.error}。模型仍可通过卡片上的 /v1 地址直接调用。`)
+            t('provider.profile', '这个 profile 无法自动接入模型选择器：{error}。模型仍可通过卡片上的 /v1 地址直接调用。', { error: status.provider.error }))
         : null
 
       // The one-click trial reports through `status`, like the runtime install:
@@ -1448,7 +1726,7 @@ window.__ModuleLoader__.load({
                         setCustomFor(customFor === m.id ? null : m.id)
                         setCustomK(String(Math.round((m.launch.contextSize ?? 0) / 1024)))
                       },
-                    }, '自定义…'),
+                    }, t('picker.custom', '自定义…')),
                   ),
                   customFor === m.id
                     ? h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', marginTop: '8px' } },
@@ -1542,7 +1820,7 @@ window.__ModuleLoader__.load({
                     return h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px' } },
                       h('span', { style: { fontSize: '13px' } }, '视觉'),
                       h('span', { style: css.mono },
-                        active ? '开启' : canToggle ? '关闭' : '无投影器'),
+                        active ? t('toggle.on', '开启') : canToggle ? t('toggle.off', '关闭') : t('toggle.none', '无投影器')),
                       h('span', { style: { flex: '1 1 auto' } }),
                       h('button', {
                         type: 'button',
@@ -1595,14 +1873,14 @@ window.__ModuleLoader__.load({
                     const shown = revealedKey?.id === m.id ? revealedKey.key : null
                     return h('div', { style: { marginTop: '8px' } },
                       h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
-                        h('span', { style: { fontSize: '13px' } }, '局域网'),
-                        h('span', { style: css.mono }, on ? '已开启' : '仅本机'),
+                        h('span', { style: { fontSize: '13px' } }, t('lan.title', '局域网')),
+                        h('span', { style: css.mono }, on ? t('lan.on', '已开启') : t('lan.off', '仅本机')),
                         h('span', { style: { flex: '1 1 auto' } }),
                         h('button', {
                           type: 'button',
                           role: 'switch',
                           'aria-checked': on,
-                          'aria-label': '局域网访问',
+                          'aria-label': t('lan.aria', '局域网访问'),
                           disabled: busyId === m.id,
                           onClick: () => void setLan(m.id, !on),
                           style: {
@@ -1652,7 +1930,7 @@ window.__ModuleLoader__.load({
                               style: { ...css.btn(false), height: '22px', padding: '0 8px', fontSize: '11px' },
                               onClick: () => {
                                 void navigator.clipboard?.writeText(shown)
-                                setNotice({ kind: 'info', text: '已复制到剪贴板' })
+                                setNotice({ kind: 'info', text: t('notice.copied', '已复制到剪贴板') })
                               },
                             }, '复制')
                           : null,
@@ -2618,9 +2896,11 @@ const [queueText, setQueueText] = React.useState('')
 
       const extend = (entry, days) => {
         void call({ op: 'saleKeyExpire', id: entry.id, days }).then((r) => {
-          if (!r?.ok) return setNotice(r?.error || '续期失败')
+          if (!r?.ok) return setNotice(r?.error || t('sale.errExtend', '续期失败'))
           setSale(r.sale)
-          setNotice(days === 0 ? '已改为永久' : `已延长 ${days} 天`)
+          setNotice(days === 0
+            ? t('sale.madeForever', '已改为永久')
+            : t('sale.extended', '已延长 {days} 天', { days }))
         })
       }
 
@@ -2628,65 +2908,87 @@ const [queueText, setQueueText] = React.useState('')
         // Older webviews ship no clipboard API; the textarea stays selectable.
         const clip = typeof navigator === 'undefined' ? null : navigator.clipboard
         if (!clip || typeof clip.writeText !== 'function') {
-          return setNotice('浏览器没有剪贴板权限，请手动选中上面的文本复制')
+          return setNotice(t('sale.noClipboard', '浏览器没有剪贴板权限，请手动选中上面的文本复制'))
         }
         void clip.writeText(text).then(
-          () => setNotice('接入说明已复制'),
-          () => setNotice('复制失败，请手动选中文本'),
+          () => setNotice(t('sale.copied', '接入说明已复制')),
+          () => setNotice(t('sale.copyFailed', '复制失败，请手动选中文本')),
         )
       }
 
       const keyRow = (entry) => h('div', { key: entry.id, style: css.row },
         h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
-          h('div', null, entry.label || '未命名'),
-          h('div', { style: css.mono }, `${entry.prefix}… · ${tokenText(entry)} · 余额 ${money(entry.credits)}`),
+          h('div', null, entry.label || t('sale.unnamed', '未命名')),
+          h('div', { style: css.mono }, t('sale.rowMeta', '{prefix}… · {usage} · 余额 {balance}', {
+            prefix: entry.prefix, usage: tokenText(entry), balance: money(entry.credits),
+          })),
           h('div', { style: css.mono }, [
-            entry.rpm ? `限 ${entry.rpm} 次/分` : '不限速',
+            entry.rpm ? t('sale.rpmLimit', '限 {n} 次/分', { n: entry.rpm }) : t('sale.noRpmLimit', '不限速'),
             // Live count first: seeing 2/2 explains a 429 without a log dive.
-            entry.concurrency ? ` · 并发 ${entry.inflight ?? 0}/${entry.concurrency}` : entry.inflight ? ` · 在途 ${entry.inflight}` : '',
+            entry.concurrency
+              ? t('sale.concurrency', ' · 并发 {live}/{max}', { live: entry.inflight ?? 0, max: entry.concurrency })
+              : entry.inflight
+                ? t('sale.inflight', ' · 在途 {n}', { n: entry.inflight })
+                : '',
             ` · ${expiryText(entry)}`,
-            ` · 上次 ${Number(entry.lastCost ?? 0).toFixed(6)} 积分`,
+            t('sale.lastCost', ' · 上次 {credits} 积分', { credits: Number(entry.lastCost ?? 0).toFixed(6) }),
             entry.lastCost && entry.credits != null
-              ? ` · 约还能跑 ${Math.floor(Number(entry.credits) / Math.max(entry.lastCost, 1e-9))} 次`
+              ? t('sale.runsLeft', ' · 约还能跑 {n} 次', {
+                  n: Math.floor(Number(entry.credits) / Math.max(entry.lastCost, 1e-9)),
+                })
               : '',
             entry.quota == null
               ? ''
-              : ` · 本周期 ${Number(entry.spent ?? 0).toFixed(6)} / ${Number(entry.quota).toFixed(6)} 积分`,
+              : t('sale.periodQuota', ' · 本周期 {spent} / {quota} 积分', {
+                  spent: Number(entry.spent ?? 0).toFixed(6), quota: Number(entry.quota).toFixed(6),
+                }),
             entry.dailyQuota == null
               ? ''
-              : ` · 今日 ${Number(entry.dailySpent ?? 0).toFixed(6)} / ${Number(entry.dailyQuota).toFixed(6)} 积分（${entry.dailyDay ?? ''}）`,
-            (entry.models ?? []).length ? ` · 仅 ${entry.models.join(', ')}` : ''
+              : t('sale.dayQuota', ' · 今日 {spent} / {quota} 积分（{day}）', {
+                  spent: Number(entry.dailySpent ?? 0).toFixed(6),
+                  quota: Number(entry.dailyQuota).toFixed(6),
+                  day: entry.dailyDay ?? '',
+                }),
+            (entry.models ?? []).length
+              ? t('sale.onlyModels', ' · 仅 {models}', { models: entry.models.join(', ') })
+              : ''
           ].join('')),
         ),
-        h('button', { style: css.btn(false), onClick: () => setInvite({ key: entry.prefix + '…', label: entry.label }) }, '说明'),
+        h('button', { style: css.btn(false), onClick: () => setInvite({ key: entry.prefix + '…', label: entry.label }) }, t('sale.actionInvite', '说明')),
         h('button', {
           style: css.btn(false),
           onClick: () => {
             void call({ op: 'saleStatement', id: entry.id }).then((r) => {
-              if (r?.ok) return setStatement({ label: entry.label || '未命名', text: r.statement })
-              setNotice(r?.error || '取对账单失败')
+              if (r?.ok) return setStatement({ label: entry.label || t('sale.unnamed', '未命名'), text: r.statement })
+              setNotice(r?.error || t('sale.errStatement', '取对账单失败'))
             })
           },
-        }, '对账单'),
-        h('button', { style: css.btn(false), onClick: () => extend(entry, 30) }, '续 30 天'),
-        entry.expiresAt ? h('button', { style: css.btn(false), onClick: () => extend(entry, 0) }, '永久') : null,
-        entry.quota == null ? null : h('button', { style: css.btn(false), onClick: () => resetQuota(entry) }, '归零'),
+        }, t('sale.actionStatement', '对账单')),
+        h('button', { style: css.btn(false), onClick: () => extend(entry, 30) }, t('sale.actionExtend30', '续 30 天')),
+        entry.expiresAt ? h('button', { style: css.btn(false), onClick: () => extend(entry, 0) }, t('sale.actionForever', '永久')) : null,
+        entry.quota == null ? null : h('button', { style: css.btn(false), onClick: () => resetQuota(entry) }, t('sale.actionReset', '归零')),
         h('button', { style: css.btn(false), onClick: () => topUp(entry, 100) }, '+100'),
         h('button', { style: css.btn(false), onClick: () => topUp(entry, -100) }, '−100'),
-        h('button', { style: css.btn(false), onClick: () => rotate(entry) }, '换一把'),
-        h('button', { style: css.btn(false), onClick: () => flip(entry) }, entry.disabled ? '启用' : '停用'),
-        h('button', { style: css.btn(false), onClick: () => drop(entry) }, '删除'),
+        h('button', { style: css.btn(false), onClick: () => rotate(entry) }, t('sale.actionRotate', '换一把')),
+        h('button', { style: css.btn(false), onClick: () => flip(entry) }, entry.disabled ? t('sale.actionEnable', '启用') : t('sale.actionDisable', '停用')),
+        h('button', { style: css.btn(false), onClick: () => drop(entry) }, t('sale.actionDelete', '删除')),
       )
 
       return h('div', null,
         h('div', { style: { ...css.mono, marginBottom: '12px' } },
-          '打开后插件在 salePort 上监听，客户拿各自的密钥调用 /v1；密钥转发时被换成模型自己的密钥，客户永远看不到它。',
+          t('sale.intro', '打开后插件在 salePort 上监听，客户拿各自的密钥调用 /v1；密钥转发时被换成模型自己的密钥，客户永远看不到它。'),
         ),
         h('div', { style: { display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '10px' } },
           h('button', { style: css.btn(true), disabled: busy, onClick: toggle },
-            busy ? '正在切换…' : sale?.enabled ? '停止对外销售' : '开始对外销售',
+            busy
+              ? t('sale.switching', '正在切换…')
+              : sale?.enabled
+                ? t('sale.stopSelling', '停止对外销售')
+                : t('sale.startSelling', '开始对外销售'),
           ),
-          h('span', { style: css.mono }, sale?.enabled ? `正在监听 :${sale.port}` : '没有监听'),
+          h('span', { style: css.mono }, sale?.enabled
+            ? t('sale.listening', '正在监听 :{port}', { port: sale.port })
+            : t('sale.notListening', '没有监听')),
         ),
         notice ? h('div', { style: { color: 'var(--dsw-alias-label-error, #dc2626)', marginBottom: '10px' } }, String(notice)) : null,
         report ? h('div', { style: { ...css.mono, marginBottom: '12px' } }, reportText) : null,
@@ -2694,19 +2996,26 @@ const [queueText, setQueueText] = React.useState('')
           ? h('div', { style: { ...css.mono, marginBottom: '12px' } },
               ...report.top.slice(0, 3).map((row) =>
                 h('div', { key: row.keyId, style: { marginBottom: '2px' } },
-                  `${row.label || row.prefix} ${sparkline(row.days)} ${Number(row.credits).toFixed(6)} 积分`,
+                  t('sale.topRow', '{label} {spark} {credits} 积分', {
+                    label: row.label || row.prefix,
+                    spark: sparkline(row.days),
+                    credits: Number(row.credits).toFixed(6),
+                  }),
                 ),
               ),
             )
           : null,
         h('div', { style: { marginBottom: '10px' } },
-          h('button', { style: css.btn(false), disabled: !ledger.length, onClick: exportCsv }, '导出流水 CSV'),
-          h('button', { style: { ...css.btn(false), marginLeft: '8px' }, onClick: backupAll }, '备份全部数据'),
-          h('button', { style: { ...css.btn(false), marginLeft: '8px' }, onClick: () => setRestoreOpen((open) => !open) }, restoreOpen ? '取消导入' : '导入备份'),
+          h('button', { style: css.btn(false), disabled: !ledger.length, onClick: exportCsv }, t('sale.exportCsv', '导出流水 CSV')),
+          h('button', { style: { ...css.btn(false), marginLeft: '8px' }, onClick: backupAll }, t('sale.backupAll', '备份全部数据')),
+          h('button', { style: { ...css.btn(false), marginLeft: '8px' }, onClick: () => setRestoreOpen((open) => !open) }, restoreOpen
+            ? t('sale.cancelImport', '取消导入')
+            : t('sale.importBackup', '导入备份')),
         ),
         restoreOpen
           ? h('div', { style: { marginBottom: '12px' } },
-              h('div', { style: { ...css.mono, marginBottom: '6px' } }, '把备份 JSON 贴进来（只恢复密钥、充值记录、价格与试用设置，模型不动）：'),
+              h('div', { style: { ...css.mono, marginBottom: '6px' } },
+                t('sale.restoreHint', '把备份 JSON 贴进来（只恢复密钥、充值记录、价格与试用设置，模型不动）：')),
               h('textarea', {
                 value: restoreText,
                 onChange: (event) => setRestoreText(event.target.value),
@@ -2714,25 +3023,27 @@ const [queueText, setQueueText] = React.useState('')
                 placeholder: '{ "object": "dsh-local-models-backup", ... }',
                 style: { ...css.tierInput, width: '100%', fontFamily: 'monospace', fontSize: '12px' },
               }),
-              h('button', { style: css.btn(true), disabled: busy || !restoreText.trim(), onClick: restoreBackup }, '导入'),
+              h('button', { style: css.btn(true), disabled: busy || !restoreText.trim(), onClick: restoreBackup }, t('sale.importAction', '导入')),
             )
           : null,
         brief?.text
           ? h('div', { style: { ...css.row, alignItems: 'flex-start', marginBottom: '12px' } },
               h('pre', { style: { ...css.mono, flex: '1 1 auto', margin: 0, whiteSpace: 'pre-wrap', fontSize: '12px' } }, brief.text),
-              h('button', { style: css.btn(false), onClick: () => copyText(brief.text) }, '复制简报'),
+              h('button', { style: css.btn(false), onClick: () => copyText(brief.text) }, t('sale.copyBrief', '复制简报')),
             )
           : null,
         sale?.catalog?.length
           ? h('div', { style: { ...css.mono, marginBottom: '10px' } },
-              '可售模型（/v1/models 返回同一份）：',
+              t('sale.catalogTitle', '可售模型（/v1/models 返回同一份）：'),
               h('br'),
-              sale.catalog.map((m) => m.id + (m.ready ? '（在跑）' : '（已停止）')).join('  ·  '),
+              sale.catalog.map((m) => m.id + (m.ready
+                ? t('sale.modelReady', '（在跑）')
+                : t('sale.modelStopped', '（已停止）'))).join('  ·  '),
             )
           : null,
         sale?.enabled
           ? h('div', { style: { ...css.mono, marginBottom: '14px' } },
-              '给客户的地址：',
+              t('sale.addressesTitle', '给客户的地址：'),
               h('br'),
               (sale.urls ?? []).join('  '),
             )
@@ -2740,22 +3051,25 @@ const [queueText, setQueueText] = React.useState('')
         h('div', { style: { display: 'flex', gap: '8px', marginBottom: '10px', alignItems: 'center' } },
           h('input', {
             value: publicUrl,
-            placeholder: '对外地址，例如 https://api.example.com/v1（空=本机地址）',
+            placeholder: t('sale.publicPlaceholder', '对外地址，例如 https://api.example.com/v1（空=本机地址）'),
             onChange: (event) => setPublicUrl(event.target.value),
             style: { ...css.tierInput, flex: '1 1 auto' },
           }),
-          h('button', { style: css.btn(false), disabled: busy || publicUrl === (sale?.publicUrl ?? '') , onClick: savePublicUrl }, '保存地址'),
+          h('button', { style: css.btn(false), disabled: busy || publicUrl === (sale?.publicUrl ?? '') , onClick: savePublicUrl }, t('sale.saveAddress', '保存地址')),
         ),
         h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px', alignItems: 'center' } },
           h('input', {
             value: saleNote,
-            placeholder: '客户余额不足时看到的充值方式，例如 微信转账 30 元并备注密钥前缀',
+            placeholder: t('sale.notePlaceholder', '客户余额不足时看到的充值方式，例如 微信转账 30 元并备注密钥前缀'),
             onChange: (event) => setSaleNote(event.target.value),
             style: { ...css.tierInput, flex: '1 1 auto' },
           }),
-          h('button', { style: css.btn(false), disabled: busy || saleNote === (sale?.topupNote ?? ''), onClick: saveSaleNote }, '保存说明'),
+          h('button', { style: css.btn(false), disabled: busy || saleNote === (sale?.topupNote ?? ''), onClick: saveSaleNote }, t('sale.saveNote', '保存说明')),
         ),
-        h('div', { style: { ...css.mono, marginBottom: '6px' } }, `默认价格：输入 ${sale?.pricing?.input ?? 1.5} · 输出 ${sale?.pricing?.output ?? 6} 积分 / 百万 token（1 元 = 10 积分）`),
+        h('div', { style: { ...css.mono, marginBottom: '6px' } },
+          t('sale.defaultPrice', '默认价格：输入 {input} · 输出 {output} 积分 / 百万 token（1 元 = 10 积分）', {
+            input: sale?.pricing?.input ?? 1.5, output: sale?.pricing?.output ?? 6,
+          })),
         h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px' } },
           h('input', {
             value: pricing.input,
@@ -2773,29 +3087,44 @@ const [queueText, setQueueText] = React.useState('')
             style: css.btn(false),
             disabled: busy || pricing.input === '' || pricing.output === '',
             onClick: savePricing,
-          }, '改价'),
+          }, t('sale.savePrice', '改价')),
         ),
         h('div', { style: { ...css.mono, marginBottom: '6px' } },
-          `按需启动：${sale?.autoStart ? '开' : '关'} · 客户请求一个停着的模型时自动加载（显卡被别的模型占着就返回 503 gpu_busy）`,
+          t('sale.autoStartLine', '按需启动：{state} · 客户请求一个停着的模型时自动加载（显卡被别的模型占着就返回 503 gpu_busy）', {
+            state: sale?.autoStart ? t('sale.on', '开') : t('sale.off', '关'),
+          }),
         ),
         h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px' } },
-          h('button', { style: css.btn(false), disabled: busy, onClick: toggleAutoStart }, sale?.autoStart ? '关闭按需启动' : '开启按需启动'),
+          h('button', { style: css.btn(false), disabled: busy, onClick: toggleAutoStart }, sale?.autoStart
+            ? t('sale.autoStartOff', '关闭按需启动')
+            : t('sale.autoStartOn', '开启按需启动')),
         ),
         h('div', { style: { ...css.mono, marginBottom: '6px' } },
-          `同时在途：${sale?.queue?.max || '不限'}${sale?.queue?.max ? ` · 当前 ${sale?.queue?.live ?? 0}` : ''} · 满了给 503 queue_full，本机只有一张显卡时建议 1–2`,
+          t('sale.queueLine', '同时在途：{max}{live} · 满了给 503 queue_full，本机只有一张显卡时建议 1–2', {
+            max: sale?.queue?.max || t('sale.unlimited', '不限'),
+            live: sale?.queue?.max ? t('sale.queueLive', ' · 当前 {n}', { n: sale?.queue?.live ?? 0 }) : '',
+          }),
         ),
         h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px', alignItems: 'center' } },
           h('input', {
             value: queueText,
             onChange: (event) => setQueueText(event.target.value),
-            placeholder: '0 = 不限',
+            placeholder: t('sale.zeroUnlimited', '0 = 不限'),
             style: { ...css.tierInput, width: '100px', height: '32px' },
           }),
-          h('button', { style: css.btn(false), disabled: busy, onClick: saveQueue }, '保存上限'),
+          h('button', { style: css.btn(false), disabled: busy, onClick: saveQueue }, t('sale.saveLimit', '保存上限')),
         ),
         h('div', { style: { display: 'flex', gap: '8px', marginBottom: '10px', alignItems: 'center' } },
-          h('button', { style: css.btn(true), disabled: smoking, onClick: runSmoke }, smoking ? '自检中…' : '自检一次'),
-          h('span', { style: css.mono }, smoke ? (smoke.ok ? '全部通过 · 扣了 ' + Number(smoke.credits ?? 0).toFixed(6) + ' 积分（临时密钥已删）' : '有一步没过，见下面') : '用临时密钥真实调用一次，检查端口/计费/流水'),
+          h('button', { style: css.btn(true), disabled: smoking, onClick: runSmoke }, smoking
+            ? t('sale.smoking', '自检中…')
+            : t('sale.runSmoke', '自检一次')),
+          h('span', { style: css.mono }, smoke
+            ? (smoke.ok
+                ? t('sale.smokeAllOk', '全部通过 · 扣了 {credits} 积分（临时密钥已删）', {
+                    credits: Number(smoke.credits ?? 0).toFixed(6),
+                  })
+                : t('sale.smokeBad', '有一步没过，见下面'))
+            : t('sale.smokeHint', '用临时密钥真实调用一次，检查端口/计费/流水')),
         ),
         smoke && smoke.steps
           ? h('div', { style: { ...css.mono, marginBottom: '10px' } },
@@ -2803,52 +3132,71 @@ const [queueText, setQueueText] = React.useState('')
             )
           : null,
         h('div', { style: { ...css.mono, marginBottom: '6px' } },
-          '跨域：' + (sale?.cors || '关闭') + ' · 浏览器直连时用，多个来源用逗号分隔，例如 https://app.example.com 或 *.example.com',
+          t('sale.corsLine', '跨域：{value} · 浏览器直连时用，多个来源用逗号分隔，例如 https://app.example.com 或 *.example.com', {
+            value: sale?.cors || t('sale.off', '关闭'),
+          }),
         ),
         h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px', alignItems: 'center' } },
           h('input', {
             value: corsText,
             onChange: (event) => setCorsText(event.target.value),
-            placeholder: 'https://app.example.com,*.example.com（空 = 不允许）',
+            placeholder: t('sale.corsPlaceholder', 'https://app.example.com,*.example.com（空 = 不允许）'),
             style: { ...css.tierInput, width: '320px', height: '32px' },
           }),
-          h('button', { style: css.btn(false), disabled: busy, onClick: saveCors }, '保存跨域'),
+          h('button', { style: css.btn(false), disabled: busy, onClick: saveCors }, t('sale.saveCors', '保存跨域')),
         ),
         h('div', { style: { ...css.mono, marginBottom: '6px' } },
-          `试用：${sale?.trial?.enabled ? '开放' : '关闭'} · 已发 ${sale?.trial?.issued ?? 0} 把 · 每把送 ${sale?.trial?.credits ?? 0.5} 积分（日上限 ${sale?.trial?.dailyQuota ?? 0.1} · ${sale?.trial?.rpm ?? 5} 次/分）`,
+          t('sale.trialLine', '试用：{state} · 已发 {issued} 把 · 每把送 {credits} 积分（日上限 {daily} · {rpm} 次/分）', {
+            state: sale?.trial?.enabled ? t('sale.trialOpen', '开放') : t('sale.off', '关闭'),
+            issued: sale?.trial?.issued ?? 0,
+            credits: sale?.trial?.credits ?? 0.5,
+            daily: sale?.trial?.dailyQuota ?? 0.1,
+            rpm: sale?.trial?.rpm ?? 5,
+          }),
         ),
         h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px', alignItems: 'center', flexWrap: 'wrap' } },
-          h('button', { style: css.btn(false), disabled: busy, onClick: toggleTrial }, sale?.trial?.enabled ? '关闭试用' : '开放在线试用'),
-          sale?.trial?.issued ? h('button', { style: css.btn(false), onClick: resetTrials }, '清空领取记录') : null,
+          h('button', { style: css.btn(false), disabled: busy, onClick: toggleTrial }, sale?.trial?.enabled
+            ? t('sale.trialOff', '关闭试用')
+            : t('sale.trialOn', '开放在线试用')),
+          sale?.trial?.issued ? h('button', { style: css.btn(false), onClick: resetTrials }, t('sale.trialReset', '清空领取记录')) : null,
           h('span', { style: css.mono }, `curl -X POST ${String(sale?.publicUrl || (sale?.urls ?? [])[0] || '').replace(/\/v1$/, '')}/v1/trial -H 'content-type: application/json' -d '{"email":"you@example.com"}'`),
         ),
         h('div', { style: { ...css.mono, marginBottom: '6px' } },
-          `自助购买：${sale?.buy?.enabled ? '开放' : '关闭'} · 待确认 ${sale?.buy?.pending ?? 0} · 已售 ${sale?.buy?.paid ?? 0} · 页面 ${String(sale?.publicUrl || (sale?.urls ?? [])[0] || '').replace(/\/v1$/, '')}/buy`,
+          t('sale.buyLine', '自助购买：{state} · 待确认 {pending} · 已售 {paid} · 页面 {page}/buy', {
+            state: sale?.buy?.enabled ? t('sale.trialOpen', '开放') : t('sale.off', '关闭'),
+            pending: sale?.buy?.pending ?? 0,
+            paid: sale?.buy?.paid ?? 0,
+            page: String(sale?.publicUrl || (sale?.urls ?? [])[0] || '').replace(/\/v1$/, ''),
+          }),
         ),
         h('div', { style: { display: 'flex', gap: '8px', marginBottom: '8px', flexWrap: 'wrap' } },
           h('input', {
             value: buyNote,
-            placeholder: '付款说明，例如 微信转账后把订单号发我',
+            placeholder: t('sale.buyNotePlaceholder', '付款说明，例如 微信转账后把订单号发我'),
             onChange: (event) => setBuyNote(event.target.value),
             style: { ...css.tierInput, flex: '1 1 240px' },
           }),
           h('input', {
             value: plansText,
-            placeholder: '套餐 积分:元，例如 10:1, 50:5',
+            placeholder: t('sale.plansPlaceholder', '套餐 积分:元，例如 10:1, 50:5'),
             onChange: (event) => setPlansText(event.target.value),
             style: { ...css.tierInput, width: '220px' },
           }),
-          h('button', { style: css.btn(true), disabled: busy, onClick: () => saveBuy(true) }, sale?.buy?.enabled ? '保存套餐' : '开放自助购买'),
-          sale?.buy?.enabled ? h('button', { style: css.btn(false), disabled: busy, onClick: () => saveBuy(false) }, '关闭') : null,
+          h('button', { style: css.btn(true), disabled: busy, onClick: () => saveBuy(true) }, sale?.buy?.enabled
+            ? t('sale.savePlans', '保存套餐')
+            : t('sale.openBuy', '开放自助购买')),
+          sale?.buy?.enabled ? h('button', { style: css.btn(false), disabled: busy, onClick: () => saveBuy(false) }, t('sale.close', '关闭')) : null,
         ),
         orders.length
           ? h('div', { style: { marginBottom: '14px' } },
-              h('div', { style: { ...css.mono, marginBottom: '4px' } }, '订单（新→旧）'),
+              h('div', { style: { ...css.mono, marginBottom: '4px' } }, t('sale.ordersTitle', '订单（新→旧）')),
               orders.slice(0, 6).map((one) =>
                 h('div', { key: one.id, style: { display: 'flex', gap: '8px', alignItems: 'center', ...css.mono, marginBottom: '4px', flexWrap: 'wrap' } },
-                  h('span', null, `${one.id} · ${one.emailHint} · ${one.credits} 积分 / ${one.yuan} 元 · ${one.status}`),
-                  one.status === 'pending' ? h('button', { style: css.btn(true), disabled: busy, onClick: () => confirmOrder(one.id) }, '确认收款') : null,
-                  one.status === 'pending' ? h('button', { style: css.btn(false), disabled: busy, onClick: () => cancelOrder(one.id) }, '取消') : null,
+                  h('span', null, t('sale.orderRow', '{id} · {email} · {credits} 积分 / {yuan} 元 · {status}', {
+                    id: one.id, email: one.emailHint, credits: one.credits, yuan: one.yuan, status: one.status,
+                  })),
+                  one.status === 'pending' ? h('button', { style: css.btn(true), disabled: busy, onClick: () => confirmOrder(one.id) }, t('sale.confirmPayment', '确认收款')) : null,
+                  one.status === 'pending' ? h('button', { style: css.btn(false), disabled: busy, onClick: () => cancelOrder(one.id) }, t('sale.actionCancel', '取消')) : null,
                 ),
               ),
             )
@@ -2856,50 +3204,50 @@ const [queueText, setQueueText] = React.useState('')
         h('div', { style: { display: 'flex', gap: '8px', marginBottom: '10px' } },
           h('input', {
             value: label,
-            placeholder: '客户名，例如 老王',
+            placeholder: t('sale.labelPlaceholder', '客户名，例如 老王'),
             onChange: (event) => setLabel(event.target.value),
             onKeyDown: (event) => { if (event.key === 'Enter') create() },
             style: { ...css.tierInput, flex: '1 1 auto' },
           }),
           h('input', {
             value: credits,
-            placeholder: '余额，空=不限',
+            placeholder: t('sale.creditsPlaceholder', '余额，空=不限'),
             onChange: (event) => setCredits(event.target.value),
             style: { ...css.tierInput, width: '120px' },
           }),
           h('input', {
             value: rpm,
-            placeholder: '次/分，空=不限',
+            placeholder: t('sale.rpmPlaceholder', '次/分，空=不限'),
             onChange: (event) => setRpm(event.target.value),
             style: { ...css.tierInput, width: '120px' },
           }),
           h('input', {
             value: quota,
-            placeholder: '额度/周期，空=不限',
+            placeholder: t('sale.quotaPlaceholder', '额度/周期，空=不限'),
             onChange: (event) => setQuota(event.target.value),
             style: { ...css.tierInput, width: '130px' },
           }),
           h('input', {
             value: daily,
-            placeholder: '日额度，空=不限',
+            placeholder: t('sale.dailyPlaceholder', '日额度，空=不限'),
             onChange: (event) => setDaily(event.target.value),
             style: { ...css.tierInput, width: '120px' },
           }),
           h('input', {
             value: concurrent,
-            placeholder: '并发，空=不限',
+            placeholder: t('sale.concurrentPlaceholder', '并发，空=不限'),
             onChange: (event) => setConcurrent(event.target.value),
             style: { ...css.tierInput, width: '110px' },
           }),
           h('input', {
             value: expiryDays,
-            placeholder: '有效期（天），空=永久',
+            placeholder: t('sale.expiryPlaceholder', '有效期（天），空=永久'),
             onChange: (event) => setExpiryDays(event.target.value),
             style: { ...css.tierInput, width: '150px' },
           }),
           h('input', {
             value: allow,
-            placeholder: '可用模型，例如 local/*，空=全部',
+            placeholder: t('sale.allowPlaceholder', '可用模型，例如 local/*，空=全部'),
             onChange: (event) => setAllow(event.target.value),
             style: { ...css.tierInput, width: '200px' },
           }),
@@ -2948,13 +3296,13 @@ const [queueText, setQueueText] = React.useState('')
           ? h('div', null,
               h('input', {
                 value: topupNote,
-                placeholder: '充值备注，例如 微信转账 30 元（下一笔充值会记上）',
+                placeholder: t('sale.topupNote', '充值备注，例如 微信转账 30 元（下一笔充值会记上）'),
                 onChange: (event) => setTopupNote(event.target.value),
                 style: { ...css.tierInput, width: '100%', marginBottom: '8px' },
               }),
               keys.map(keyRow),
             )
-          : h('div', { style: css.empty }, '还没有客户密钥。新建一把，把它发给对方就能按量调用。'),
+          : h('div', { style: css.empty }, t('sale.noKeys', '还没有客户密钥。新建一把，把它发给对方就能按量调用。')),
         (sale?.topups ?? []).length
           ? h('div', { style: { marginTop: '14px' } },
               h('div', { style: { ...css.mono, marginBottom: '6px' } }, '收款记录（新→旧）'),
@@ -2964,7 +3312,7 @@ const [queueText, setQueueText] = React.useState('')
                   h('div', { style: css.mono }, [
                     String(item.at ?? '').replace('T', ' ').slice(0, 19),
                     item.note ? ' · ' + item.note : '',
-                    item.balance == null ? '' : ' · 余 ' + Number(item.balance).toFixed(6),
+                    item.balance == null ? '' : t('sale.balanceInline', ' · 余 {n}', { n: Number(item.balance).toFixed(6) }),
                   ].join('')),
                 ),
               )),
@@ -2996,7 +3344,7 @@ const [queueText, setQueueText] = React.useState('')
           : null,
         ledger.length
           ? h('div', { style: { marginTop: '14px' } },
-              h('div', { style: { ...css.mono, marginBottom: '6px' } }, '最近调用（新→旧）'),
+              h('div', { style: { ...css.mono, marginBottom: '6px' } }, t('sale.recent', '最近调用（新→旧）')),
               ...ledger.map((item, index) => h('div', { key: (item.at ?? '') + index, style: css.row },
                 h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
                   h('div', null, `${item.label || item.prefix || '未命名'} · ${item.model || '未指定模型'}`),
@@ -3005,7 +3353,7 @@ const [queueText, setQueueText] = React.useState('')
                     ` · ${item.promptTokens}→${item.completionTokens} tokens`,
                     item.stream ? ' · 流式' : '',
                     ' · 扣 ' + Number(item.credits ?? 0).toFixed(6),
-                    item.balance == null ? ' · 不计量' : ' · 余 ' + Number(item.balance).toFixed(6),
+                    item.balance == null ? t('sale.unmeteredInline', ' · 不计量') : t('sale.balanceInline', ' · 余 {n}', { n: Number(item.balance).toFixed(6) }),
                   ].join('')),
                 ),
               )),
@@ -3234,7 +3582,7 @@ const [queueText, setQueueText] = React.useState('')
           if (!r.ok) {
             setNotice(r.error)
           } else if (r.needsRestart) {
-            setNotice('已保存，重启模型后生效')
+            setNotice(t('notice.saved', '已保存，重启模型后生效'))
           } else {
             setNotice(null)
           }
@@ -3323,7 +3671,7 @@ const [queueText, setQueueText] = React.useState('')
                 },
                 style: { ...css.menuOption, border: 'none', borderTop: '1px solid var(--dsw-alias-border-secondary, rgba(128,128,128,.2))', borderRadius: 0 },
               },
-                h('span', null, '自定义…'),
+                h('span', null, t('picker.custom', '自定义…')),
                 h('span', { style: { ...css.mono } },
                   activeContext && !tiers.includes(activeContext)
                     ? `${Math.round(activeContext / 1024)}K`
