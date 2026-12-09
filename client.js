@@ -1649,7 +1649,10 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState(false)
       const [notice, setNotice] = React.useState(null)
       const [label, setLabel] = React.useState('')
+      const [credits, setCredits] = React.useState('')
+      const [rpm, setRpm] = React.useState('')
       const [fresh, setFresh] = React.useState(null)
+      const [pricing, setPricing] = React.useState({ input: '', output: '' })
 
       const refresh = React.useCallback(() => {
         void call({ op: 'sale' }).then((r) => {
@@ -1677,12 +1680,17 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setNotice(null)
         setFresh(null)
-        void call({ op: 'saleKeyCreate', label }).then((r) => {
+        // Empty means unmetered; a number caps what this key may spend.
+        const quota = credits.trim() === '' ? null : Number(credits)
+        const limit = rpm.trim() === '' ? 0 : Number(rpm)
+        void call({ op: 'saleKeyCreate', label, credits: quota, rpm: limit }).then((r) => {
           setBusy(false)
           if (!r.ok) return setNotice(r.error ?? '创建失败')
           setSale(r.sale)
           setFresh(r.key)
           setLabel('')
+          setCredits('')
+          setRpm('')
         })
       }
 
@@ -1698,8 +1706,25 @@ window.__ModuleLoader__.load({
         })
       }
 
+      const topUp = (entry, add) => {
+        void call({ op: 'saleKeyCredit', id: entry.id, add }).then((r) => {
+          if (r.ok) setSale(r.sale)
+          else setNotice(r.error ?? '充值失败')
+        })
+      }
+
+      const savePricing = () => {
+        setBusy(true)
+        void call({ op: 'salePricing', input: Number(pricing.input), output: Number(pricing.output) }).then((r) => {
+          setBusy(false)
+          if (r.ok) setSale(r.sale)
+          else setNotice(r.error ?? '保存价格失败')
+        })
+      }
+
       const keys = sale?.keys ?? []
       const tokenText = (entry) => `${entry.requests} 次 · ${entry.promptTokens + entry.completionTokens} tokens`
+      const money = (value) => (value == null ? '不限' : Number(value).toFixed(6))
 
       const freshLine = !fresh ? null : h('div', { style: { ...css.mono, marginTop: '8px', wordBreak: 'break-all' } },
         `新密钥（只显示这一次）：${fresh}`,
@@ -1710,8 +1735,16 @@ window.__ModuleLoader__.load({
       const keyRow = (entry) => h('div', { key: entry.id, style: css.row },
         h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
           h('div', null, entry.label || '未命名'),
-          h('div', { style: css.mono }, `${entry.prefix}… · ${tokenText(entry)}`),
+          h('div', { style: css.mono }, `${entry.prefix}… · ${tokenText(entry)} · 余额 ${money(entry.credits)}`),
+          h('div', { style: css.mono }, [
+            entry.rpm ? `限 ${entry.rpm} 次/分` : '不限速',
+            ` · 上次 ${Number(entry.lastCost ?? 0).toFixed(6)} 积分`,
+            entry.lastCost && entry.credits != null
+              ? ` · 约还能跑 ${Math.floor(Number(entry.credits) / Math.max(entry.lastCost, 1e-9))} 次`
+              : '',
+          ].join('')),
         ),
+        h('button', { style: css.btn(false), onClick: () => topUp(entry, 100) }, '+100'),
         h('button', { style: css.btn(false), onClick: () => flip(entry) }, entry.disabled ? '启用' : '停用'),
         h('button', { style: css.btn(false), onClick: () => drop(entry) }, '删除'),
       )
@@ -1734,6 +1767,26 @@ window.__ModuleLoader__.load({
               (sale.urls ?? []).join('  '),
             )
           : null,
+        h('div', { style: { ...css.mono, marginBottom: '6px' } }, `默认价格：输入 ${sale?.pricing?.input ?? 1.5} · 输出 ${sale?.pricing?.output ?? 6} 积分 / 百万 token（1 元 = 10 积分）`),
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '14px' } },
+          h('input', {
+            value: pricing.input,
+            placeholder: String(sale?.pricing?.input ?? 1.5),
+            onChange: (event) => setPricing((current) => ({ ...current, input: event.target.value })),
+            style: { ...css.tierInput, width: '96px' },
+          }),
+          h('input', {
+            value: pricing.output,
+            placeholder: String(sale?.pricing?.output ?? 6),
+            onChange: (event) => setPricing((current) => ({ ...current, output: event.target.value })),
+            style: { ...css.tierInput, width: '96px' },
+          }),
+          h('button', {
+            style: css.btn(false),
+            disabled: busy || pricing.input === '' || pricing.output === '',
+            onClick: savePricing,
+          }, '改价'),
+        ),
         h('div', { style: { display: 'flex', gap: '8px', marginBottom: '10px' } },
           h('input', {
             value: label,
@@ -1741,6 +1794,18 @@ window.__ModuleLoader__.load({
             onChange: (event) => setLabel(event.target.value),
             onKeyDown: (event) => { if (event.key === 'Enter') create() },
             style: { ...css.tierInput, flex: '1 1 auto' },
+          }),
+          h('input', {
+            value: credits,
+            placeholder: '余额，空=不限',
+            onChange: (event) => setCredits(event.target.value),
+            style: { ...css.tierInput, width: '120px' },
+          }),
+          h('input', {
+            value: rpm,
+            placeholder: '次/分，空=不限',
+            onChange: (event) => setRpm(event.target.value),
+            style: { ...css.tierInput, width: '120px' },
           }),
           h('button', { style: css.btn(false), disabled: busy, onClick: create }, '新建密钥'),
         ),

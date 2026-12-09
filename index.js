@@ -28,6 +28,14 @@ const execFileAsync = promisify(execFile)
 // check every platform without owning every platform is to call it directly.
 export { runtimeAssetName, runtimeAssetPattern }
 
+/**
+ * Credits for one call. Kept free of state so the price rule can be tested
+ * without a running proxy: credits per million tokens, rounded to 6 decimals
+ * because that is the smallest unit the balance headers print.
+ */
+export const saleCost = (promptTokens, completionTokens, inputPerM, outputPerM) =>
+  Number(((Number(promptTokens) * Number(inputPerM) + Number(completionTokens) * Number(outputPerM)) / 1e6).toFixed(6))
+
 /** Host services this plugin reads. */
 export const inject = ['webServer']
 
@@ -1745,6 +1753,12 @@ export function apply(ctx, config = {}) {
     requests: entry.requests ?? 0,
     promptTokens: entry.promptTokens ?? 0,
     completionTokens: entry.completionTokens ?? 0,
+    // null means the key is not metered: it may call without a balance.
+    credits: entry.credits ?? null,
+    rpm: entry.rpm ?? 0,
+    inputPerM: entry.inputPerM ?? null,
+    outputPerM: entry.outputPerM ?? null,
+    lastCost: entry.lastCost ?? 0,
   })
 
   const saleAddresses = () => {
@@ -1764,22 +1778,41 @@ export function apply(ctx, config = {}) {
     return Math.max(1, cjk + Math.ceil((String(text).length - cjk) / 4))
   }
 
-  /** Aggregate counters; a busy endpoint must not rewrite the store per call. */
-  const saleBump = (digest, promptTokens, completionTokens) => {
+  const saleHits = new Map()
+
+  /** Credits per million tokens; a per-key override wins over the global price. */
+  const salePrice = (state) => ({
+    input: Number(state.salePricing?.input ?? 1.5),
+    output: Number(state.salePricing?.output ?? 6),
+  })
+
+  /**
+   * Book one served call: counters always, credits only on a metered key.
+   * Returns the numbers the response headers report.
+   */
+  const saleCharge = (digest, promptTokens, completionTokens) => {
     try {
       const state = load()
       const entry = saleKeys(state).find((k) => k.hash === digest)
-      if (!entry) return
+      if (!entry) return { credits: 0, balance: null }
+      const price = salePrice(state)
+      const inputPerM = Number(entry.inputPerM ?? price.input)
+      const outputPerM = Number(entry.outputPerM ?? price.output)
+      const cost = saleCost(promptTokens, completionTokens, inputPerM, outputPerM)
       entry.requests = (entry.requests ?? 0) + 1
       entry.promptTokens = (entry.promptTokens ?? 0) + promptTokens
       entry.completionTokens = (entry.completionTokens ?? 0) + completionTokens
+      entry.lastCost = cost
       entry.lastUsedAt = new Date().toISOString()
+      if (entry.credits != null) entry.credits = Number((Number(entry.credits) - cost).toFixed(6))
       if (Date.now() - saleSavedAt > 1000) {
         saleSavedAt = Date.now()
         save(state)
       }
+      return { credits: cost, balance: entry.credits ?? null }
     } catch {
       /* counters are best-effort; a failed write must not break the call */
+      return { credits: 0, balance: null }
     }
   }
 
@@ -1796,6 +1829,21 @@ export function apply(ctx, config = {}) {
         timingSafeEqual(Buffer.from(key.hash), Buffer.from(digest)),
     )
     if (!entry) return { error: { status: 401, code: 'invalid_key', message: '密钥无效或已停用' } }
+
+    // Rate limit first: a flood costs nothing to reject and must not reach the
+    // balance check, or a broken client would drain a funded key by retrying.
+    const rpm = Number(entry.rpm ?? 0)
+    if (rpm > 0) {
+      const now = Date.now()
+      const hits = (saleHits.get(digest) ?? []).filter((at) => now - at < 60000)
+      if (hits.length >= rpm) return { error: { status: 429, code: 'rate_limited', message: '超过每分钟 ' + rpm + ' 次限制' } }
+      hits.push(now)
+      saleHits.set(digest, hits)
+    }
+
+    if (entry.credits != null && Number(entry.credits) <= 0) {
+      return { error: { status: 402, code: 'insufficient_credits', message: '余额不足：' + Number(entry.credits).toFixed(6) + ' 积分' } }
+    }
     return { entry, state, digest }
   }
 
@@ -1846,7 +1894,7 @@ export function apply(ctx, config = {}) {
       promptTokens = estimateTokens(requestBody)
       completionTokens = estimateTokens(captured)
     }
-    saleBump(digest, promptTokens, completionTokens)
+    return saleCharge(digest, promptTokens, completionTokens)
   }
 
   const saleForward = (req, res, url, auth, requestBody, target) => {
@@ -1856,23 +1904,48 @@ export function apply(ctx, config = {}) {
     const upstream = httpRequest(
       { host: '127.0.0.1', port: target.port, path: url.pathname + url.search, method: 'POST', headers },
       (up) => {
-        res.writeHead(up.statusCode ?? 502, {
-          'content-type': String(up.headers['content-type'] ?? 'application/json'),
-          'cache-control': 'no-cache',
-        })
-        let captured = ''
+        const type = String(up.headers['content-type'] ?? 'application/json')
+        const streaming = /text\/event-stream/i.test(type)
+
+        // A stream cannot carry the price in a header: it is written before the
+        // last token exists. Pass it straight through and settle at the end.
+        if (streaming) {
+          res.writeHead(up.statusCode ?? 502, { 'content-type': type, 'cache-control': 'no-cache' })
+          let captured = ''
+          up.on('data', (chunk) => {
+            if (captured.length < 512 * 1024) captured += chunk.toString('utf8')
+            res.write(chunk)
+          })
+          up.on('end', () => {
+            res.end()
+            if ((up.statusCode ?? 500) < 400) saleSettle(auth.digest, requestBody, captured)
+          })
+          up.on('error', () => res.end())
+          return
+        }
+
+        // Buffered, so the response can state what it cost and the balance left.
+        const chunks = []
+        let size = 0
         up.on('data', (chunk) => {
-          // 512 KiB is enough for any usage block, and keeps a long stream cheap.
-          if (captured.length < 512 * 1024) captured += chunk.toString('utf8')
-          res.write(chunk)
+          size += chunk.length
+          if (size <= 16 * 1024 * 1024) chunks.push(chunk)
         })
         up.on('end', () => {
-          res.end()
-          // A rejected call was not a served one: only 2xx counts against the
-          // customer's usage.
-          if ((up.statusCode ?? 500) < 400) saleSettle(auth.digest, requestBody, captured)
+          const body = Buffer.concat(chunks)
+          // A rejected call was not a served one: only 2xx counts as usage.
+          const billed = (up.statusCode ?? 500) < 400
+            ? saleSettle(auth.digest, requestBody, body.toString('utf8'))
+            : { credits: 0, balance: null }
+          const out = { 'content-type': type, 'cache-control': 'no-cache', 'x-sale-credits': String(billed.credits ?? 0) }
+          if (billed?.balance != null) out['x-sale-balance'] = String(billed.balance)
+          res.writeHead(up.statusCode ?? 502, out)
+          res.end(body)
         })
-        up.on('error', () => res.end())
+        up.on('error', () => {
+          if (!res.headersSent) saleSend(res, 502, { error: { type: 'api_error', code: 'upstream_failed', message: '转发中断' } })
+          else res.end()
+        })
       },
     )
     upstream.on('error', (error) => {
@@ -1959,12 +2032,16 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  const saleState = () => ({
-    enabled: Boolean(saleServer),
-    port: saleServer?.address()?.port ?? cfg.salePort,
-    urls: saleAddresses(),
-    keys: saleKeys(load()).map(saleView),
-  })
+  const saleState = () => {
+    const state = load()
+    return {
+      enabled: Boolean(saleServer),
+      port: saleServer?.address()?.port ?? cfg.salePort,
+      urls: saleAddresses(),
+      pricing: salePrice(state),
+      keys: saleKeys(state).map(saleView),
+    }
+  }
 
   // ---- relay / provider onboarding ------------------------------------
 
@@ -3021,6 +3098,11 @@ export function apply(ctx, config = {}) {
           requests: 0,
           promptTokens: 0,
           completionTokens: 0,
+          // null = unmetered; a number caps what this key may spend.
+          credits: Number.isFinite(Number(args.credits)) ? Number(args.credits) : null,
+          rpm: Number.isFinite(Number(args.rpm)) && Number(args.rpm) > 0 ? Math.floor(Number(args.rpm)) : 0,
+          inputPerM: Number.isFinite(Number(args.inputPerM)) ? Number(args.inputPerM) : null,
+          outputPerM: Number.isFinite(Number(args.outputPerM)) ? Number(args.outputPerM) : null,
         }
         keys.push(entry)
         save(state)
@@ -3036,6 +3118,31 @@ export function apply(ctx, config = {}) {
         if (index < 0) return { ok: false, error: '找不到这个密钥' }
         if (op === 'saleKeyDelete') keys.splice(index, 1)
         else keys[index].disabled = Boolean(args.disabled)
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
+
+      // Top up (or claw back, with a negative amount) a metered key.
+      case 'saleKeyCredit': {
+        const state = load()
+        const entry = saleKeys(state).find((k) => k.id === args.id)
+        if (!entry) return { ok: false, error: '找不到这个密钥' }
+        const delta = Number(args.add)
+        if (!Number.isFinite(delta)) return { ok: false, error: '充值金额必须是数字' }
+        entry.credits = Number((Number(entry.credits ?? 0) + delta).toFixed(6))
+        save(state)
+        return { ok: true, sale: saleState() }
+      }
+
+      // Global price for keys that carry no override.
+      case 'salePricing': {
+        const state = load()
+        const input = Number(args.input)
+        const output = Number(args.output)
+        if (!Number.isFinite(input) || !Number.isFinite(output) || input < 0 || output < 0) {
+          return { ok: false, error: '价格必须是两个不小于 0 的数字（积分/百万 token）' }
+        }
+        state.salePricing = { input, output }
         save(state)
         return { ok: true, sale: saleState() }
       }

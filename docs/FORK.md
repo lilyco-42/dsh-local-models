@@ -198,3 +198,14 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 状态与开关：`sale` / `saleEnable` / `saleKeyCreate` / `saleKeyToggle` / `saleKeyDelete`；`state.saleEnabled` 落盘，`ctx.effect` 在插件加载时按它自动恢复监听，卸载时 `closeSaleServer()`。
 - 地址列表用 `networkInterfaces()` 里所有非回环 IPv4，EasyTier 的 `etlain42`、Tailscale、docker 网桥都会出现——接进虚拟局域网就能直接给对端 `http://10.x.x.x:8890/v1`。
 - 实测（假上游，`sell-home` 临时 DSH_HOME）：无密钥 401、错密钥 401、正确密钥 200 且 usage 5/7 累加、`model=local/other` 404、`/v1/models` 返回 `local/m_test`；面板 jsdom 5 条断言（标签、状态、地址、新密钥、密钥行）全绿。
+### 售卖计费：余额、限速、对账头
+
+- 价格是 `saleCost(prompt, completion, inputPerM, outputPerM)`（index.js 导出，纯函数）：`(p×in + c×out) / 1e6`，`toFixed(6)` 后再转数字——余额头打印 6 位小数，账必须按同一精度记，否则面板与响应头对不上。
+- 密钥 `credits` 为 `null` 表示不计量（保留旧行为：随便调）；为数字才是计量客户。`rpm` 为 0 表示不限速。
+- `saleAuthorize` 先判 rpm 再判余额：反了的话，一个写坏了的客户端狂重试就能在 402 之前把一把有余额的密钥刷成负无穷——拒绝必须是零成本的。
+- 滑动窗口在内存里（`saleHits: Map<digest, number[]>`，只留最近 60 秒），进程重启就清零；限速是防误用，不是账单依据。
+- 非流式响应先缓冲再写头，这样才能带 `x-sale-credits` / `x-sale-balance`；SSE 必须边收边发（缓冲会把流式变成非流式），所以流式只在末尾结算，头里没有金额。缓冲上限 16 MiB，超了只丢响应体不丢账。
+- 只对 2xx 计费：上游 4xx/5xx 是转发失败，不该让客户付钱。
+- `saleKeyCredit` 支持负数（扣回/退款），`salePricing` 是全局价，密钥上的 `inputPerM`/`outputPerM` 覆盖它。
+- 面板上的「+100」是充值快捷按钮：调同一套 `saleKeyCredit`，没有单独的充值接口。
+- 一个前端坑：改价的两个输入框一开始各自 `setPricing({...pricing, x})`，两次快速输入都基于同一份旧 state，后一次把前一次覆盖成空，按钮就一直是 disabled。改成函数式更新 `setPricing((current) => ({...current, x}))` 才对——jsdom 里连改两个框能立刻抓到。

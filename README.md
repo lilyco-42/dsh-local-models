@@ -288,10 +288,38 @@ curl http://<你的地址>:8890/v1/chat/completions \
 | 模型选择 | `model` 写 `local/<模型 id>`；留空则用该密钥名下的第一个在跑模型 |
 | 计数 | 每次 2xx 调用的 `usage` 累加到这把密钥（缺 usage 时按字符估算），面板可见次数与 token |
 | 失败 | 缺密钥 401、密钥无效/停用 401、模型没在跑 503、模型不属于这把密钥 403 |
+| 计费 | 按 `usage` 从这把密钥的余额里扣「积分」；余额扣到 0 以后下一次调用直接 402 |
+| 限速 | 每把密钥可设「每分钟次数」，超了 429（先判限速再判余额） |
+| 对账 | 非流式响应带 `x-sale-credits`（本次扣费）与 `x-sale-balance`（剩余）；流式没法在头里报价，只在结束时结算 |
 | CORS | 允许任意来源与 `OPTIONS` 预检，浏览器里直接调也行 |
-| 重启 | `saleEnabled` 存在模型库里，客户端重启后代理自动回来 |
+| 重启 | `saleEnabled` 与密钥表都存在模型库里，客户端重启后代理自动回来 |
 
 地址列表取本机所有非回环 IPv4，包括 EasyTier/Tailscale 这类虚拟网卡，所以接进虚拟局域网后，直接把 `http://10.x.x.x:8890/v1` 发给对方即可。要暴露到公网，在前面加一层反代（例如 nginx/pingap 的 `location /seller/`）并透传 `Authorization`。
+
+### 计费：积分、余额、限速
+
+价格单位是「积分 / 百万 token」，1 元 = 10 积分，与面板上其他地方一致。默认输入 1.5、输出 6；新建密钥时可以单独给这把密钥设一个价（`inputPerM` / `outputPerM`），也可以留着用全局价。
+
+```
+面板 → 售卖 → 默认价格 [1.5] [6] → 改价
+面板 → 售卖 → 余额 [10] 次/分 [60] → 新建密钥
+面板 → 售卖 → 密钥行上的 +100   （充值；负数就是扣回）
+```
+
+| 余额字段 | 含义 |
+| --- | --- |
+| 空 | 不计量：这把密钥调用不计费、不限制余额（老行为） |
+| 数字 | 计量：每次 2xx 从余额里扣 `prompt×输入价 + completion×输出价`，精确到 1e-6 积分 |
+
+扣到 0 或负数后，这把密钥的下一次调用返回 402 `insufficient_credits`，别的密钥照常。流式调用同样计费，只是把结算放在流的末尾——那时响应头已经发出去了，所以流式请求拿不到 `x-sale-credits`，需要用 `/v1/models` 或面板看累计值。
+
+```bash
+curl -si http://127.0.0.1:8890/v1/chat/completions -H 'Authorization: Bearer sk-…' \
+  -H 'content-type: application/json' -d '{"model":"local/m_x","messages":[{"role":"user","content":"hi"}]}' \
+  | grep -i x-sale
+# x-sale-credits: 0.000049
+# x-sale-balance: 0.999951
+```
 
 配置：
 
