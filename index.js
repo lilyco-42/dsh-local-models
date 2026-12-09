@@ -159,7 +159,7 @@ export function saleOrderTake(order) {
   order.keyPlain = null
   return key
 }
-export const FOLLOW_UP_ORDER = ['broke', 'expired', 'quota_done', 'expiring', 'low_credits', 'idle', 'never_used']
+export const FOLLOW_UP_ORDER = ['order_stale', 'broke', 'expired', 'quota_done', 'expiring', 'low_credits', 'idle', 'never_used']
 
 export function saleFollowUps({ keys = [], rows = [], now = Date.now(), soonDays = 3, idleDays = 14, lowCredits = 0.5 } = {}) {
   const lastCall = new Map()
@@ -214,6 +214,40 @@ export const saleFollowUpText = (one) => {
   }
 };
 
+/**
+ * An unpaid order is a customer who wanted to buy and then went quiet: the one thing
+ * worth chasing. Paid orders are already keys, so they show up as keys, not orders.
+ */
+export function saleOrderNudges({ orders = [], now = Date.now(), staleHours = 24 } = {}) {
+  const stale = Number(staleHours) * 3600000
+  const out = []
+  for (const order of orders) {
+    if (!order || order.status !== 'pending') continue
+    const at = Date.parse(order.at ?? '') || Number(order.at) || 0
+    if (!at) continue
+    const ago = Number(now) - at
+    if (ago < stale) continue
+    out.push({
+      kind: 'order',
+      id: order.id,
+      label: order.emailHint || '',
+      prefix: order.id,
+      reason: 'order_stale',
+      credits: order.credits == null ? null : Number(order.credits),
+      yuan: order.yuan == null ? null : Number(order.yuan),
+      hours: Math.floor(ago / 3600000),
+      lastAt: at,
+    })
+  }
+  // Oldest first: the customer who has waited longest is the one to write to first.
+  out.sort((one, two) => one.lastAt - two.lastAt)
+  return out
+}
+
+export const saleOrderNudgeText = (one) => {
+  const money = one?.credits == null ? '' : `（${one.credits} 积分 / ${one.yuan ?? '?'} 元）`
+  return `你好，订单 ${one?.id ?? ''}${money}还没收到付款，已经创建 ${one?.hours ?? 0} 小时了。付好后回复我，密钥马上给你。`
+}
 /** The rotated ledger files older than the retention window, oldest last. */
 export const ledgerSegmentsToDelete = (names, keep = 12) =>
   names
@@ -4521,11 +4555,17 @@ const saleInflight = new Map()
       // Seller's daily report: the panel's overview, answered from the ledger.
       case 'saleFollowUps': {
         const state = load()
-        const list = saleFollowUps({ keys: saleKeys(state), rows: saleLedgerRows() }).map((one) => ({
+        const keys = saleFollowUps({ keys: saleKeys(state), rows: saleLedgerRows() }).map((one) => ({
           ...one,
+          kind: 'key',
           text: saleFollowUpText(one),
         }))
-        return { ok: true, list }
+        // Unpaid orders first: that customer already wanted to buy.
+        const orders = saleOrderNudges({ orders: state.saleOrders }).map((one) => ({
+          ...one,
+          text: saleOrderNudgeText(one),
+        }))
+        return { ok: true, list: [...orders, ...keys] }
       }
       case 'saleReport': {
         const rows = saleLedgerRows()

@@ -2080,7 +2080,7 @@ window.__ModuleLoader__.load({
       // "剩 3 天" reads better than a timestamp, and "已过期" must be loud:
       // the customer already got 403 by the time the seller opens this panel.
       // One short label per follow-up reason; the sentence itself comes from the host.
-      const FOLLOW_LABELS = { broke: '余额用完', expired: '已到期', quota_done: '额度用完', expiring: '快到期', low_credits: '余额偏低', idle: '两周没调用', never_used: '建好还没用过' }
+      const FOLLOW_LABELS = { order_stale: '下单未付款', broke: '余额用完', expired: '已到期', quota_done: '额度用完', expiring: '快到期', low_credits: '余额偏低', idle: '两周没调用', never_used: '建好还没用过' }
 
       const expiryText = (entry) => {
         if (!entry.expiresAt) return '永久'
@@ -2410,9 +2410,12 @@ window.__ModuleLoader__.load({
                   h('div', null, `${one.label || '未命名'} · ${FOLLOW_LABELS[one.reason] ?? one.reason}`),
                   h('div', { style: css.mono }, one.text),
                 ),
-                h('button', { style: css.btn(false), onClick: () => copyText(one.text) }, '复制文案'),
+                h('button', { style: css.btn(false), onClick: () => copyText(one.text) }, one.kind === 'order' ? '复制催单' : '复制文案'),
                 one.reason === 'expired' || one.reason === 'expiring'
                   ? h('button', { style: css.btn(false), onClick: () => extend(one, 30) }, '续 30 天')
+                  : null,
+                one.kind === 'order'
+                  ? h('button', { style: css.btn(false), onClick: () => cancelOrder(one.id) }, '取消订单')
                   : null,
               )),
             )
