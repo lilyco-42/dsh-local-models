@@ -19,6 +19,7 @@ import { basename, delimiter, dirname, extname, join } from 'node:path'
 import { execFile, spawn } from 'node:child_process'
 import { connect } from 'node:net'
 import { createServer, get as httpGet, request as httpRequest } from 'node:http'
+import { createServer as createTlsServer } from 'node:https'
 import { promisify } from 'node:util'
 import { kvBytesPerToken, readGguf } from './gguf.js'
 
@@ -127,6 +128,8 @@ const DEFAULTS = {
   // Port the resale proxy listens on when selling is switched on. One port for
   // the whole plugin: every customer key picks its own model through `models`.
   salePort: 8890,
+  saleTlsCert: '',
+  saleTlsKey: '',
   // Optional public origin used in the customer hand-out, e.g. https://api.example.com/v1.
   salePublicUrl: '',
   // Self-service trial keys. Off by default: handing out keys is a decision.
@@ -1801,6 +1804,8 @@ export function apply(ctx, config = {}) {
   // customer keys, and forwards with the model's own key.
 
   let saleServer = null
+  let saleTlsActive = false
+  let saleTlsError = ''
 
   const saleKeys = (state) => {
     if (!Array.isArray(state.saleKeys)) state.saleKeys = []
@@ -1888,12 +1893,28 @@ export function apply(ctx, config = {}) {
     return forwarded || direct
   }
 
+  /**
+   * A seller without a reverse proxy still needs HTTPS: a bare http://
+   * endpoint means the customer's key travels in clear text on every call.
+   * Both files must be readable, otherwise we stay on http and say why.
+   */
+  const saleTlsOptions = () => {
+    if (!cfg.saleTlsCert || !cfg.saleTlsKey) return null
+    try {
+      return { cert: readFileSync(cfg.saleTlsCert), key: readFileSync(cfg.saleTlsKey) }
+    } catch (error) {
+      saleTlsError = '读不到证书或私钥：' + error.message
+      return null
+    }
+  }
+
   const saleAddresses = () => {
     const port = saleServer?.address()?.port ?? cfg.salePort
-    const urls = ['http://127.0.0.1:' + port + '/v1']
+    const scheme = saleTlsActive ? 'https://' : 'http://'
+    const urls = [scheme + '127.0.0.1:' + port + '/v1']
     for (const list of Object.values(networkInterfaces())) {
       for (const item of list ?? []) {
-        if (item.family === 'IPv4' && !item.internal) urls.push('http://' + item.address + ':' + port + '/v1')
+        if (item.family === 'IPv4' && !item.internal) urls.push(scheme + item.address + ':' + port + '/v1')
       }
     }
     return urls
@@ -2315,11 +2336,13 @@ export function apply(ctx, config = {}) {
   const ensureSaleServer = () =>
     new Promise((resolve) => {
       if (saleServer) return resolve({ ok: true, port: saleServer.address()?.port ?? cfg.salePort })
-      const server = createServer(saleHandler)
+      const tls = saleTlsOptions()
+      const server = tls ? createTlsServer(tls, saleHandler) : createServer(saleHandler)
       server.on('error', (error) => resolve({ ok: false, error: '端口 ' + cfg.salePort + ' 无法监听：' + error.message }))
       server.listen(cfg.salePort, '0.0.0.0', () => {
         saleServer = server
-        resolve({ ok: true, port: cfg.salePort })
+        saleTlsActive = Boolean(tls)
+        resolve({ ok: true, port: cfg.salePort, tls: saleTlsActive, tlsError: saleTlsError || undefined })
       })
     })
 
@@ -2485,6 +2508,8 @@ export function apply(ctx, config = {}) {
       enabled: Boolean(saleServer),
       port: saleServer?.address()?.port ?? cfg.salePort,
       urls: saleAddresses(),
+      tls: saleTlsActive,
+      tlsError: saleTlsError,
       // What customers should dial: a reverse-proxied https origin when the
       // seller set one, the LAN addresses otherwise.
       publicUrl: state.salePublicUrl || cfg.salePublicUrl || '',

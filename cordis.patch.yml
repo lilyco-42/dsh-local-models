@@ -31,6 +31,10 @@
         # 客户接入说明里印的地址；留空则用本机地址列表。
         # 前面挂了 TLS 反代时填 https://api.example.com/v1（见 docs/PUBLIC-SALE.md）。
         salePublicUrl: ''
+        # 直接对公网开 HTTPS 时填 PEM 路径（留空 = 明文 http，请配合反代）。
+        # 读不到文件不会静默降级：面板会显示 tlsError。
+        saleTlsCert: ''
+        saleTlsKey: ''
         # 在线试用：客户 POST /v1/trial {"email"} 自己领一把小额度密钥。
         # 一个邮箱一辈子一次，一个地址每个窗口一次；邮箱只存 sha256 摘要。
         saleTrial: false

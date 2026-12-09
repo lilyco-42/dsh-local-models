@@ -188,6 +188,13 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 面板：模型列表为空时，「添加本地模型」下面多一个「一键试用（自动装运行时 + 下载 Qwen3-0.6B + 启动）」，运行中显示阶段与字节；失败显示宿主原话。
 - 实测（AMD 780M / Vulkan / 临时 DSH_HOME）：`status.provider.ok = true` → quickstart 下载 396,705,472 字节 → `stage=done「完成：模型已启动并接入模型选择器」` → `running[0].port=8500` → `/health {"status":"ok"}` → provider 只有一条 `local-m-b906275f-…`。把假 ctx 的配置编辑器换成没有 `llm-pi-ai` 行的版本后：`provider = {ok:false, error:"宿主里没有 llm-pi-ai 配置行…"}`、`providerIssues = {"m_b906275f-…":"找不到 llm-pi-ai 配置行，无法自动注册"}`。
 - 教训：后台任务的「完成」必须定义成调用方能依赖的状态（文件在盘上**且**已登记），否则任何 watcher 都会和它抢同一个写入。
+### 销售端口自带 HTTPS：密钥不该走明文
+
+- 没反代的卖家默认只能开 `http://`，而客户每次调用都在头里带 `Authorization: Bearer sk-…`：同一条 WiFi、同一个咖啡馆网络里谁都能抓到。与其在文档里反复叮嘱「请务必挂 TLS 反代」，不如让插件自己支持。
+- 配 `saleTlsCert` / `saleTlsKey`（PEM 路径）就换成 `https.createServer`，一行配置；`urls`、接入说明里的地址自动从 `http://` 变 `https://`。
+- 读不到证书**不静默降级**：`tls: false` + `tlsError` 会出现在 `saleState()` 和面板上。静默退回明文是最坏的一种「体贴」。
+- 实测：`ENABLE true tls=true "https://127.0.0.1:8897/v1"`、`HTTPS_LANDING 200 true`、`HTTPS_ME 200`、明文打到 TLS 端口 `ECONNRESET`；故意写错路径 → `tls=false` + `读不到证书或私钥：ENOENT…` 且仍然 `STILL_HTTP 200`（不因配置错误把服务弄挂）。
+
 ### 在线试用：让客户自己领密钥
 
 - 手动建密钥把拉新卡在你手上：客户得先加微信、你再去面板点一下。开放试用后，`POST /v1/trial {"email":"…"}` 直接回一把 `sk-` 密钥（只回一次），余额和日额度都是小值。
