@@ -39,6 +39,13 @@ if (has('help') || has('h')) {
     '  --enable               turn the sale proxy on in the store and keep it on',
     '  --disable              turn it off and exit',
     '  --start <model id>     start this model before serving',
+    '  --buy                  open self-service buying at /buy (plans below)',
+    '  --buy-note <text>      where to send the money, shown on /buy and the landing page',
+    '  --plans <a:b,c:d>      credits:yuan per plan, default 10:1,50:5,200:20',
+    '  --trial                allow strangers to claim one trial key (POST /v1/trial)',
+    '  --trial-credits <n>    credits per trial key, default 0.5',
+    '  --trial-daily <n>      daily quota per trial key, default 0.1',
+    '  --trial-rpm <n>        requests per minute per trial key, default 5',
     '  --key <label>          issue a key with this label and print it once',
     '  --credits <n>          balance for --key, default 0 (unmetered)',
     '  --allow <patterns>     model whitelist for --key, comma separated',
@@ -61,6 +68,16 @@ const cfg = {
   // reverse proxy has no way to guess it, and a hand-out that says 127.0.0.1
   // is worse than no hand-out at all.
   salePublicUrl: flag('public-url'),
+  // A shop that advertises a trial but no way to buy has a dead end in the
+  // middle: the customer runs out of credits and has nobody to pay.
+  saleBuy: has('buy'),
+  saleBuyNote: flag('buy-note'),
+  saleBuyPlans: flag('plans')
+    ? flag('plans').split(',').map((piece) => {
+      const [credits, yuan] = piece.split(':').map((one) => Number(String(one).trim()))
+      return { credits, yuan }
+    }).filter((one) => Number.isFinite(one.credits) && Number.isFinite(one.yuan) && one.credits > 0 && one.yuan > 0)
+    : undefined,
 }
 if (flag('store')) {
   const store = resolve(flag('store'))
@@ -111,6 +128,22 @@ if (flag('start')) {
   const model = (await ask({ op: 'sale' })).sale.catalog.find((one) => one.id === 'local/' + flag('start') || one.id === flag('start'))
   const started = await ask({ op: 'start', id: flag('start') })
   console.log('start', started.ok ? started.endpoint ?? 'ok' : started.error ?? 'failed', model ? '' : '(not in this store)')
+}
+if (has('trial')) {
+  // Strangers need a door: without this the landing page shows a trial offer
+  // that answers 403 trial_disabled, which is worse than not offering it.
+  const set = await ask({
+    op: 'saleTrialSet',
+    enabled: true,
+    credits: flag('trial-credits') || undefined,
+    dailyQuota: flag('trial-daily') || undefined,
+    rpm: flag('trial-rpm') || undefined,
+  })
+  if (!set.ok) {
+    console.error('could not enable the trial offer:', set.error ?? 'unknown error')
+    process.exit(1)
+  }
+  console.log('trial', JSON.stringify(set.trial ?? {}))
 }
 if (flag('key')) {
   const made = await ask({

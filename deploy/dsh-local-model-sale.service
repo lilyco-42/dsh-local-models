@@ -5,7 +5,7 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=/home/lilyco/文档/deepseek-harness/default-workspace/lyco开发/dsh-local-models
-ExecStart=/usr/bin/env node /home/lilyco/文档/deepseek-harness/default-workspace/lyco开发/dsh-local-models/tools/serve-sale.mjs --store /home/lilyco/.dsh-sale/local-models --port 8890 --server-exe /home/lilyco/文档/deepseek-harness/default-workspace/lyco开发/runtime/vulkan/llama-server --public-url https://dev.lain42.top/sale/v1 --enable --start m_sale_qwen3_17b
+ExecStart=/usr/bin/env node /home/lilyco/文档/deepseek-harness/default-workspace/lyco开发/dsh-local-models/tools/serve-sale.mjs --store /home/lilyco/.dsh-sale/local-models --port 8890 --server-exe /home/lilyco/文档/deepseek-harness/default-workspace/lyco开发/runtime/vulkan/llama-server --public-url https://dev.lain42.top/sale/v1 --enable --trial --trial-credits 0.2 --trial-rpm 5 --buy --buy-note "微信转账后联系卖家确认" --plans "10:1,50:5,200:20" --start m_sale_qwen3_17b
 Restart=always
 RestartSec=5
 Environment=DSH_HOME=/home/lilyco/.dsh-sale
