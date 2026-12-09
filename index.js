@@ -101,6 +101,23 @@ export const saleConcurrencyBlocked = (inflight, limit) => {
   return Number(inflight ?? 0) >= cap
 }
 
+/**
+ * A rented key carries a deadline. Expiry is a comparison against a stored
+ * timestamp, never a counter of days, because a plugin that is restarted or a
+ * laptop that sleeps must not lose the deadline.
+ */
+export const saleExpired = (entry, now = Date.now()) => {
+  const at = Number(entry?.expiresAt ?? 0)
+  return Number.isFinite(at) && at > 0 && Number(now) >= at
+}
+
+/** Whole days until the deadline; null when the key never expires. */
+export const saleDaysLeft = (entry, now = Date.now()) => {
+  const at = Number(entry?.expiresAt ?? 0)
+  if (!Number.isFinite(at) || at <= 0) return null
+  return Math.ceil((at - Number(now)) / 86400000)
+}
+
 /** The rotated ledger files older than the retention window, oldest last. */
 export const ledgerSegmentsToDelete = (names, keep = 12) =>
   names
@@ -159,6 +176,8 @@ const DEFAULTS = {
   saleTrialCredits: 0.5,
   saleTrialDaily: 0.1,
   saleTrialRpm: 5,
+  // A trial key is rented, not sold: it dies on its own after this many days.
+  saleTrialDays: 7,
   // One trial per email, and one per address per this window.
   saleTrialPerIpMs: 86400000,
   // Set true when a reverse proxy fronts the sale port, so trials count the
@@ -2092,6 +2111,8 @@ export function apply(ctx, config = {}) {
     models: Array.isArray(entry.models) ? entry.models : [],
     disabled: Boolean(entry.disabled),
     createdAt: entry.createdAt ?? null,
+    // null = 永久有效；否则是到期时间戳（毫秒）。
+    expiresAt: entry.expiresAt ?? null,
     lastUsedAt: entry.lastUsedAt ?? null,
     requests: entry.requests ?? 0,
     promptTokens: entry.promptTokens ?? 0,
@@ -2138,6 +2159,11 @@ export function apply(ctx, config = {}) {
         ? fields.models.filter((name) => typeof name === 'string' && name.trim()).map((name) => name.trim())
         : [],
       createdAt: new Date().toISOString(),
+      // Rented keys: `days` is the easy form, `expiresAt` the exact one.
+      expiresAt:
+        positive(fields.days) != null
+          ? Date.now() + positive(fields.days) * 86400000
+          : num(fields.expiresAt),
       disabled: false,
       requests: 0,
       promptTokens: 0,
@@ -2307,6 +2333,7 @@ const saleInflight = new Map()
       last ? `最近调用：${stamp(last)}` : '最近调用：—',
       entry.quota == null ? '周期额度：不限' : `周期额度：${money(entry.spent)} / ${money(entry.quota)} 积分`,
       entry.dailyQuota == null ? '日额度：不限' : `日额度：${money(entry.dailySpent)} / ${money(entry.dailyQuota)} 积分（${entry.dailyDay ?? ''}）`,
+      entry.expiresAt ? `有效期：${new Date(entry.expiresAt).toISOString().slice(0, 10)}${saleExpired(entry) ? '（已过期）' : `（剩 ${saleDaysLeft(entry)} 天）`}` : '有效期：永久',
       '',
       '## 收款记录',
       ...(topups.length
@@ -2403,6 +2430,21 @@ const saleInflight = new Map()
         timingSafeEqual(Buffer.from(key.hash), Buffer.from(digest)),
     )
     if (!entry) return { error: { status: 401, code: 'invalid_key', message: '密钥无效或已停用' } }
+
+    // The deadline is checked before the rpm window, the daily counter and the
+    // balance: an expired key must not consume a slot, reset a counter or
+    // touch money. Soft calls (me/catalog/statement) still pass so the
+    // customer can read their own bill and ask for a renewal.
+    if (!soft && saleExpired(entry)) {
+      const at = new Date(Number(entry.expiresAt)).toISOString().slice(0, 10)
+      return {
+        error: {
+          status: 403,
+          code: 'key_expired',
+          message: '密钥已到期（' + at + '），请联系卖家续期',
+        },
+      }
+    }
 
     // Rate limit first: a flood costs nothing to reject and must not reach the
     // balance check, or a broken client would drain a funded key by retrying.
@@ -2808,6 +2850,9 @@ const saleInflight = new Map()
         pricing_default: salePrice(auth.state),
         // Where to send money, straight from the seller's own note.
         topup_note: topupNoteOf(auth.state),
+        // null = never expires; days_left is what a customer actually asks.
+        expires_at: view.expiresAt ? new Date(view.expiresAt).toISOString() : null,
+        days_left: saleDaysLeft(auth.entry),
       }))
       return
     }
@@ -2963,7 +3008,8 @@ const saleInflight = new Map()
         '<tr><td><code>too_large</code></td><td>413</td><td>请求体超过卖家设定的上限</td></tr>' +
         '<tr><td><code>rate_limited</code> / <code>too_many_inflight</code></td><td>429</td><td>超出每分钟次数或在途请求上限</td></tr>' +
         '<tr><td><code>upstream_timeout</code></td><td>504</td><td>模型在超时时间内没有回应</td></tr>' +
-        '<tr><td><code>upstream_auth</code></td><td>502</td><td>本机模型拒绝了插件持有的密钥（卖家侧问题，不是你的密钥）</td></tr>' +
+        '<tr><td><code>key_expired</code></td><td>403</td><td>密钥到期了，联系卖家续期（余额和对账单仍可查看）</td></tr>' +
+          '<tr><td><code>upstream_auth</code></td><td>502</td><td>本机模型拒绝了插件持有的密钥（卖家侧问题，不是你的密钥）</td></tr>' +
       '</table>',
     ].join('\n')
   }
@@ -3026,6 +3072,7 @@ const saleInflight = new Map()
       dailyQuota: Number(saved.dailyQuota ?? cfg.saleTrialDaily ?? 0.1),
       rpm: Number(saved.rpm ?? cfg.saleTrialRpm ?? 5),
       perIpMs: Number(saved.perIpMs ?? cfg.saleTrialPerIpMs ?? 86400000),
+      days: Number(saved.days ?? cfg.saleTrialDays ?? 7),
     }
   }
 
@@ -3039,6 +3086,7 @@ const saleInflight = new Map()
         credits: trial.credits,
         daily_quota: trial.dailyQuota,
         rpm: trial.rpm,
+        days: trial.days,
         models: state.models.map((m) => ({ id: 'local/' + m.id, ready: running.has(m.id) })),
         note: 'POST {"email":"you@example.com"} 领取一次性试用密钥；未开启时返回 403。',
       }
@@ -3070,6 +3118,7 @@ const saleInflight = new Map()
         dailyQuota: trial.dailyQuota,
         rpm: trial.rpm,
         models: [],
+        days: trial.days,
       })
       trials.push({ at: Date.now(), ip, emailKey, keyId: made.entry.id })
       if (trials.length > 2000) state.saleTrials = trials.slice(-1000)
@@ -3082,8 +3131,10 @@ const saleInflight = new Map()
         credits: trial.credits,
         daily_quota: trial.dailyQuota,
         rpm: trial.rpm,
+        days: trial.days,
+        expires_at: made.entry.expiresAt ? new Date(made.entry.expiresAt).toISOString() : null,
         models: state.models.map((m) => 'local/' + m.id),
-        note: '密钥只显示这一次；余额用完或日额度用完后失效。',
+        note: `密钥只显示这一次；余额用完、日额度用完或 ${trial.days} 天后失效。`,
       })
     } catch (error) {
       return saleError(res, { status: 500, code: 'trial_failed', message: String(error?.message ?? error) })
@@ -4413,6 +4464,20 @@ const saleInflight = new Map()
         }
       }
       // Billing-period rollover: the spend counter restarts, the balance does not.
+      // Rent a key for N days (0 = make it permanent again). This is the
+      // monthly-card flow: the balance is untouched, only the deadline moves.
+      case 'saleKeyExpire': {
+        const state = load()
+        const entry = saleKeys(state).find((k) => k.id === args.id)
+        if (!entry) return { ok: false, error: '找不到这个密钥' }
+        const days = Number(args.days)
+        if (!Number.isFinite(days) || days < 0) return { ok: false, error: '天数必须是不小于 0 的数字（0 = 永久）' }
+        if (days === 0) delete entry.expiresAt
+        else entry.expiresAt = Date.now() + days * 86400000
+        save(state)
+        return { ok: true, expiresAt: entry.expiresAt ?? null, sale: saleState() }
+      }
+
       case 'saleKeyReset': {
         const state = load()
         const entry = saleKeys(state).find((k) => k.id === args.id)
