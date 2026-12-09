@@ -1926,6 +1926,15 @@ window.__ModuleLoader__.load({
         })
       }
 
+      // Rotating keeps the customer: same id, same balance, new secret.
+      const rotate = (entry) => {
+        void call({ op: 'saleKeyRotate', id: entry.id }).then((r) => {
+          if (!r.ok) return setNotice(r.error ?? '换密钥失败')
+          setSale(r.sale)
+          setFresh(r.key)
+          setNotice(`已换新密钥：${entry.label || '未命名'} 的旧密钥立即失效，余额与用量不变。`)
+        })
+      }
       const resetQuota = (entry) => {
         void call({ op: 'saleKeyReset', id: entry.id }).then((r) => {
           if (r.ok) setSale(r.sale)
@@ -2150,6 +2159,7 @@ window.__ModuleLoader__.load({
         entry.quota == null ? null : h('button', { style: css.btn(false), onClick: () => resetQuota(entry) }, '归零'),
         h('button', { style: css.btn(false), onClick: () => topUp(entry, 100) }, '+100'),
         h('button', { style: css.btn(false), onClick: () => topUp(entry, -100) }, '−100'),
+        h('button', { style: css.btn(false), onClick: () => rotate(entry) }, '换一把'),
         h('button', { style: css.btn(false), onClick: () => flip(entry) }, entry.disabled ? '启用' : '停用'),
         h('button', { style: css.btn(false), onClick: () => drop(entry) }, '删除'),
       )

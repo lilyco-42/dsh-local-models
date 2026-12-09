@@ -468,3 +468,11 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 密钥只存在 DOM 里：不写 localStorage、不进 URL、页面 HTML 里不含任何密钥（e2e 断言 `NO_SECRET_IN_PAGE`）。
 - 模型列表由宿主渲染（`local/<id> · 名称`），停着的模型会标「已停止」但不禁用——配合「按需启动」，客户点一下也能跑起来，跑不动会看到真实的 503。
 - 失败时把服务端的 `code` 原样显示（`invalid_key` / `402 insufficient_credits` / `429 rate_limited`），因为客户第一反应是「我密钥贴错了？」而不是「服务坏了」。
+### 换密钥：把「撤销 + 重建」压成一次操作
+
+- 密钥泄漏时，客户的真实成本不是钱，是**重新配置所有客户端**。删掉重建会换 id、断流水、丢余额、丢额度，客户还得挨个改 SDK。
+- `saleRotateEntry(entry, raw, digest, at)` 只换 `hash` 与 `prefix`（外加 `rotatedAt`），`id` 不动，于是余额、`spent`、`requests`、流水、对账单、到期时间全部原地保留——对账时看到的还是同一个客户。
+- 两个入口用同一套逻辑：客户自助 `POST /v1/rotate`（带旧密钥，`soft` 鉴权，**余额为负也能换**——调不通的人更需要新密钥），卖家代换 `saleKeyRotate { id }`（面板「换一把」）。
+- 明文只出现一次：路由返回 `key`，面板塞进「新密钥（只显示这一次）」那一行；库里永远只有哈希。
+- 老密钥当场失效（e2e：换完再拿旧密钥 `/v1/me` 得 `401 invalid_key`），这是 rotation 唯一的目的，不能留缓冲期。
+- `/account` 页也放了按钮并带一次 `confirm`：客户在浏览器里就能自救，不必等卖家上线。
