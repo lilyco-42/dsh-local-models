@@ -3080,6 +3080,86 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
     return allowed
   }
 
+  /**
+   * Sell-side self-check: one real call through the public door, billed and
+   * ledgered, then everything rolled back. Sellers ask "是不是我这边坏了" and
+   * the only honest answer is a request that actually travels the path.
+   */
+  const saleSmoke = async (args = {}) => {
+    const steps = []
+    const add = (name, ok, detail = '') => {
+      steps.push({ name, ok: Boolean(ok), detail: String(detail == null ? '' : detail) })
+      return Boolean(ok)
+    }
+    if (!add('售卖端口', Boolean(saleServer), saleServer ? '端口 ' + (saleServer.address()?.port ?? cfg.salePort) : '还没开启售卖')) {
+      return { ok: false, steps }
+    }
+    const before = load()
+    const wanted = typeof args.id === 'string' ? before.models.find((one) => one.id === args.id) : null
+    const model = wanted ?? before.models.find((one) => running.has(one.id)) ?? null
+    if (!add('模型在跑', Boolean(model && running.has(model.id)), model ? (running.has(model.id) ? model.name : model.name + ' 还没启动') : '没有登记任何模型')) {
+      return { ok: false, steps }
+    }
+    const made = saleKeyMake(before, { label: '自检（可删）', credits: 1, rpm: 0, models: ['local/' + model.id] })
+    save(before)
+    const cleanup = () => {
+      try {
+        const fresh = load()
+        fresh.saleKeys = saleKeys(fresh).filter((one) => one.id !== made.entry.id)
+        save(fresh)
+      } catch {
+        /* a failed cleanup leaves a 1-credit key; the panel shows it */
+      }
+    }
+    add('发一把临时密钥', true, made.entry.prefix + '…（余额 1 积分，用完即删）')
+    const port = saleServer.address()?.port ?? cfg.salePort
+    const url = (saleTlsActive ? 'https://' : 'http://') + '127.0.0.1:' + port + '/v1/chat/completions'
+    const started = Date.now()
+    let beats = 0
+    let firstChunkAt = 0
+    let status = 0
+    let text = ''
+    try {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), Number(cfg.saleTimeoutMs ?? 300000))
+      const reply = await fetch(url, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { authorization: 'Bearer ' + made.raw, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'local/' + model.id, messages: [{ role: 'user', content: '自检：请回复 ok' }], max_tokens: 16, stream: true }),
+      })
+      status = reply.status
+      if (reply.body) {
+        const reader = reply.body.getReader()
+        const decoder = new TextDecoder()
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          const piece = decoder.decode(value, { stream: true })
+          if (!firstChunkAt) firstChunkAt = Date.now() - started
+          if (piece.includes(': keep-alive')) beats += piece.split(': keep-alive').length - 1
+          text += piece
+        }
+      }
+      clearTimeout(timer)
+    } catch (err) {
+      add('真实调用', false, err?.message ?? String(err))
+      cleanup()
+      return { ok: false, steps }
+    }
+    const elapsed = Date.now() - started
+    add('真实调用', status === 200, 'HTTP ' + status + ' · ' + elapsed + ' ms · 首字节 ' + (firstChunkAt || elapsed) + ' ms · 心跳 ' + beats + ' 次')
+    add('流式内容', text.includes('data:'), text.includes('data:') ? '收到 SSE 数据帧' : '响应里没有 data: 帧')
+    // Reload: billing happened in the server, not in this closure.
+    const after = load()
+    const billed = saleKeys(after).find((one) => one.id === made.entry.id)
+    const spent = billed ? Number((1 - Number(billed.credits ?? 1)).toFixed(6)) : 0
+    add('计费', Boolean(billed && billed.requests > 0 && spent > 0), billed ? '调用 ' + billed.requests + ' 次 · 扣 ' + spent + ' 积分 · 余 ' + Number(billed.credits ?? 0).toFixed(6) : '找不到刚发的密钥')
+    const row = saleLedgerRows(64 * 1024).filter((one) => one.keyId === made.entry.id).pop()
+    add('流水', Boolean(row), row ? row.promptTokens + '→' + row.completionTokens + ' tokens · ' + row.model : '台账里没有这次调用')
+    cleanup()
+    return { ok: steps.every((one) => one.ok), steps, credits: spent, model: 'local/' + model.id, url }
+  }
   const saleHandler = (req, res) => {
     saleCorsHeaders(req, res)
     if (req.method === 'OPTIONS') {
@@ -4895,6 +4975,10 @@ const LEDGER_ROTATE_BYTES = 8 * 1024 * 1024
         const rows = saleLedgerRows().filter((item) => !only || item.keyId === only)
         return { ok: true, entries: rows.slice(-limit).reverse(), total: rows.length }
       }
+
+      // One real call through the public door, then everything rolled back.
+      case 'saleSmoke':
+        return saleSmoke(args)
 
       // Live view: the last minute in one-second buckets, for the panel.
       case 'saleLive': {
