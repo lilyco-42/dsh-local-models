@@ -150,3 +150,63 @@ curl -N https://api.example.com/v1/chat/completions \
 - 插件只讲 http，**TLS 必须在反代做**；直连 `https://<ip>:8890` 会得到 `ERR_CONNECTION_CLOSED`（浏览器报 `-100`），因为那一端根本不是 TLS。
 - 没有内置限流之外的防护（没有 IP 黑名单、没有验证码）；被刷就换密钥、调低 `rpm`。
 - 没有审计日志导出接口，流水在 `<模型目录>/sale-ledger.jsonl`，面板可导出 CSV。
+
+## 无 GUI 的售卖节点（headless）
+
+插件原本只活在桌面应用里：面板点「开放售卖」，窗口关掉它就没了。开店不该依赖一个窗口，所以仓库带了一个最小宿主：
+
+```bash
+node tools/serve-sale.mjs \
+  --store ~/.dsh-sale/local-models \
+  --port 8890 \
+  --server-exe /opt/llama.cpp/build/bin/llama-server \
+  --public-url https://api.example.com/v1 \
+  --enable --start m_sale_qwen3_17b
+```
+
+它做的事就是应用做的那些：解析 GGUF、算推荐参数、spawn `llama-server`、把 `/v1/*` 转给它、按密钥计费。没有 slots、没有面板、没有浏览器，所以可以放进 systemd。
+
+- `--store` 指向**独立的模型目录**（不是桌面应用那个）：两边端口会打架，共用一份 `models.json` 也会互相覆盖。复制一份、改端口、把手上的 GGUF 软链过去即可。
+- `--public-url` 是发给客户的 Base URL。挂在反代后面时没有它，落地页会印出 `127.0.0.1:8890/v1`，客户复制粘贴必然失败。
+- `--key <label>` 只用于第一次开张：签发并把明文打到 stdout（也进 journal），之后从面板或再跑一次拿新密钥。
+- 仓库自带 `deploy/dsh-local-model-sale.service`，`cp` 到 `~/.config/systemd/user/` 后 `systemctl --user enable --now dsh-local-model-sale`。
+
+## 真实配置：pingap 的 `/sale/` 前缀
+
+这台机器上跑通的配置（`/etc/pingap.toml`，`--autoreload` 生效后无需重启）：
+
+```toml
+[upstreams.local_sale_backend]
+addrs = ["10.126.126.2:8890"]
+
+[locations.local_sale_api]
+client_max_body_size = "32mb"
+enable_reverse_proxy_headers = true
+host = "dev.lain42.top"
+path = "/sale/"
+rewrite = "^/sale(/.*)$ $1"
+upstream = "local_sale_backend"
+weight = 10020
+```
+
+三处容易踩：
+
+1. **`weight` 必须高于同 host 的兜底 location**（这里兜底是 `path = "/"`、`weight = 9999`）：pingap 同 host 下按 weight 选，不按路径长度。
+2. **`rewrite` 去掉前缀**。OpenAI 客户端只会把 base_url 和 `/chat/completions` 拼起来，客户填 `https://host/sale/v1` 之后请求的是 `/sale/v1/chat/completions`；插件只认 `/v1/...`。
+3. **`client_max_body_size` 放到 ≥ 32 MB**，与插件的 `saleMaxBodyMb` 对齐；否则大 prompt 会先被反代 413，客户看到的是反代的错误页而不是 JSON 错误码。
+
+## 公网验收（实测）
+
+```
+$ curl -s https://dev.lain42.top/sale/v1/models -H "Authorization: Bearer sk-…"
+{"object":"list","data":[{"id":"local/m_sale_qwen3_17b",…,"input_credits_per_m":1.5,"output_credits_per_m":6},…]}
+
+$ curl -s -D- https://dev.lain42.top/sale/v1/chat/completions -H "Authorization: Bearer sk-…" -d '{…}'
+HTTP/2 200
+…  usage: prompt 14 / completion 40 · predicted_per_second 45.3
+
+$ curl -s https://dev.lain42.top/sale/v1/me -H "Authorization: Bearer sk-…"
+{"label":"公网验证","credits":4.998605,"requests":1,…}
+```
+
+`/sale/v1/statement` 返回 Markdown 对账单，`/sale/` 是落地页（Base URL 已是 `https://dev.lain42.top/sale/v1`）。反代只搬字节，计费与鉴权仍在插件里：密钥按 sha256 比对本机，明文不落盘。

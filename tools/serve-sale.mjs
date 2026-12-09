@@ -1,0 +1,152 @@
+#!/usr/bin/env node
+/**
+ * Headless sale node.
+ *
+ * The sale proxy normally lives inside the DSH desktop app: the panel enables it
+ * and the app's process keeps it alive. A shop should not depend on a GUI window
+ * being open, so this runs the same plugin code with the smallest host it needs —
+ * no slots, no panel, no browser — and prints the URLs a customer can use.
+ *
+ *   node tools/serve-sale.mjs --port 8890 --store ~/.dsh/local-models \
+ *        --server-exe /opt/llama.cpp/llama-server --enable
+ *
+ * Everything the plugin writes stays in DSH_HOME, so this can share a store with
+ * the desktop app as long as only one of them runs at a time.
+ */
+import { EventEmitter } from 'node:events'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const { apply } = await import(join(here, '..', 'index.js'))
+
+const argv = process.argv.slice(2)
+const flag = (name, fallback = '') => {
+  const at = argv.indexOf('--' + name)
+  if (at < 0) return fallback
+  const next = argv[at + 1]
+  return next && !next.startsWith('--') ? next : 'true'
+}
+const has = (name) => argv.includes('--' + name)
+
+if (has('help') || has('h')) {
+  console.log([
+    'node tools/serve-sale.mjs [options]',
+    '',
+    '  --port 8890            sale port (0.0.0.0)',
+    '  --store <dir>          model directory, default $DSH_HOME/local-models',
+    '  --server-exe <path>    llama-server binary (else auto-discovered)',
+    '  --enable               turn the sale proxy on in the store and keep it on',
+    '  --disable              turn it off and exit',
+    '  --start <model id>     start this model before serving',
+    '  --key <label>          issue a key with this label and print it once',
+    '  --credits <n>          balance for --key, default 0 (unmetered)',
+    '  --allow <patterns>     model whitelist for --key, comma separated',
+    '  --public-url <url>     the address customers should use, e.g. https://api.example.com/v1',
+    '  --tls-cert <pem>       serve HTTPS with this certificate',
+    '  --tls-key <pem>        and this private key',
+    '  --print                print the sale state as JSON and exit',
+  ].join('\n'))
+  process.exit(0)
+}
+
+// The plugin resolves its store as $DSH_HOME/<modelsDir>, so an absolute
+// --store is expressed as its parent plus its own name.
+const cfg = {
+  salePort: Number(flag('port', '8890')) || 8890,
+  serverExe: flag('server-exe'),
+  saleTlsCert: flag('tls-cert'),
+  saleTlsKey: flag('tls-key'),
+  // What the customer should paste into their client. A headless node behind a
+  // reverse proxy has no way to guess it, and a hand-out that says 127.0.0.1
+  // is worse than no hand-out at all.
+  salePublicUrl: flag('public-url'),
+}
+if (flag('store')) {
+  const store = resolve(flag('store'))
+  process.env.DSH_HOME = dirname(store)
+  cfg.modelsDir = store.slice(dirname(store).length + 1)
+}
+
+const disposers = []
+let handle = null
+const ctx = {
+  effect: (fn) => { const off = fn(); if (typeof off === 'function') disposers.push(off) },
+  webServer: { register: (route) => { handle = route.handler; return () => {} } },
+  // No config editor and no credentials service outside the app: the relay tab
+  // is the only thing that needs them, and a sale node has no panel to show it.
+  get: () => null,
+  logger: { info: (msg) => console.log('[local-models]', msg), warn: (msg) => console.warn('[local-models]', msg) },
+}
+
+const ask = (body) => new Promise((resolve) => {
+  const req = new EventEmitter()
+  req.url = '/local-models/api'
+  req.method = 'POST'
+  req.headers = { 'x-local-models': '1', 'content-type': 'application/json', origin: 'http://127.0.0.1' }
+  req.socket = { remoteAddress: '127.0.0.1' }
+  const res = { writeHead: () => {}, setHeader: () => {}, end: (text) => resolve(JSON.parse(text)) }
+  handle(req, res)
+  req.emit('data', Buffer.from(JSON.stringify(body)))
+  req.emit('end')
+})
+
+apply(ctx, cfg)
+await new Promise((one) => setTimeout(one, 300))
+
+if (has('disable')) {
+  const off = await ask({ op: 'saleEnable', enable: false })
+  console.log('sale disabled:', JSON.stringify(off.ok))
+  process.exit(0)
+}
+if (has('enable')) {
+  const on = await ask({ op: 'saleEnable', enable: true })
+  if (!on.ok) {
+    console.error('could not enable the sale proxy:', on.error ?? on.message ?? 'unknown error')
+    process.exit(1)
+  }
+  await new Promise((one) => setTimeout(one, 200))
+}
+if (flag('start')) {
+  const model = (await ask({ op: 'sale' })).sale.catalog.find((one) => one.id === 'local/' + flag('start') || one.id === flag('start'))
+  const started = await ask({ op: 'start', id: flag('start') })
+  console.log('start', started.ok ? started.endpoint ?? 'ok' : started.error ?? 'failed', model ? '' : '(not in this store)')
+}
+if (flag('key')) {
+  const made = await ask({
+    op: 'saleKeyCreate',
+    label: flag('key'),
+    credits: flag('credits') ? Number(flag('credits')) : 0,
+    rpm: 0,
+    models: (flag('allow') || '').split(',').map((one) => one.trim()).filter(Boolean),
+  })
+  if (!made.ok) {
+    console.error('could not issue a key:', made.error ?? 'unknown error')
+    process.exit(1)
+  }
+  console.log('key (shown once):', made.key)
+}
+
+const state = (await ask({ op: 'sale' })).sale
+console.log(JSON.stringify({
+  ok: true,
+  enabled: state.enabled,
+  port: state.port,
+  tls: state.tls,
+  urls: state.urls,
+  keys: state.keys?.length ?? 0,
+  models: (state.catalog ?? []).map((one) => one.id),
+}, null, 2))
+
+if (has('print')) {
+  for (const off of disposers) { try { off() } catch {} }
+  process.exit(0)
+}
+
+const bye = () => {
+  for (const off of disposers) { try { off() } catch {} }
+  process.exit(0)
+}
+process.on('SIGINT', bye)
+process.on('SIGTERM', bye)
+console.log('sale node running; Ctrl-C to stop')

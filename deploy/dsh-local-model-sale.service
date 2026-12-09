@@ -1,0 +1,14 @@
+[Unit]
+Description=dsh-local-models sale node (headless OpenAI-compatible shop)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/lilyco/文档/deepseek-harness/default-workspace/lyco开发/dsh-local-models
+ExecStart=/usr/bin/env node /home/lilyco/文档/deepseek-harness/default-workspace/lyco开发/dsh-local-models/tools/serve-sale.mjs --store /home/lilyco/.dsh-sale/local-models --port 8890 --server-exe /home/lilyco/文档/deepseek-harness/default-workspace/lyco开发/runtime/vulkan/llama-server --public-url https://dev.lain42.top/sale/v1 --enable --start m_sale_qwen3_17b
+Restart=always
+RestartSec=5
+Environment=DSH_HOME=/home/lilyco/.dsh-sale
+
+[Install]
+WantedBy=default.target

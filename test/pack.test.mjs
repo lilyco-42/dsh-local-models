@@ -9,7 +9,7 @@ const root = join(fileURLToPath(new URL('.', import.meta.url)), '..')
 test('a shipped tarball carries the installer and the CLI tools', () => {
   const files = [
     'index.js', 'client.js', 'gguf.js', 'cordis.patch.yml', 'install.sh', 'icon.svg',
-    'locale/zh.json', 'locale/en.json', 'tools/connect-relay.mjs', 'tools/check-assets.mjs',
+    'locale/zh.json', 'locale/en.json', 'tools/connect-relay.mjs', 'tools/check-assets.mjs', 'tools/serve-sale.mjs',
   ]
   assert.equal(verifyPack(files).ok, true)
 })
