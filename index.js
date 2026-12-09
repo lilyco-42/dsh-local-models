@@ -229,6 +229,14 @@ export function saleBrief({ rows = [], keys = [], orders = [], now = Date.now(),
   }
 }
 
+/**
+ * Rotate the secret of one key without touching anything else: same id, same
+ * balance, same ledger history, new hash. The old secret stops working the
+ * moment this lands, which is the whole point of a rotation.
+ */
+export function saleRotateEntry(entry, raw, digest, at) {
+  return { ...entry, prefix: String(raw).slice(0, 10), hash: digest, rotatedAt: at }
+}
 export const FOLLOW_UP_ORDER = ['order_stale', 'broke', 'expired', 'quota_done', 'expiring', 'low_credits', 'idle', 'never_used']
 
 export function saleFollowUps({ keys = [], rows = [], now = Date.now(), soonDays = 3, idleDays = 14, lowCredits = 0.5 } = {}) {
@@ -2394,6 +2402,12 @@ export function apply(ctx, config = {}) {
     return { entry, raw }
   }
 
+  const saleKeyRotate = (state, entry) => {
+    const raw = 'sk-' + randomBytes(18).toString('base64url')
+    Object.assign(entry, saleRotateEntry(entry, raw, saleHash(raw), new Date().toISOString()))
+    return raw
+  }
+
   /**
    * The address a customer reached us from. X-Forwarded-For is client-written,
    * so it is only honoured when the seller states a proxy sits in front.
@@ -3032,14 +3046,17 @@ const saleInflight = new Map()
     // Same as /v1/me: a customer who cannot pay still has to be able to read
     // the bill that explains why.
     const statementRoute = req.method === 'GET' && (url.pathname === '/v1/statement' || url.pathname === '/statement')
-    const auth = saleAuthorize(req, meRoute || catalogRoute || statementRoute)
+    // Rotating must work while broke: a customer who cannot call still needs a
+    // new key, and the request carries the old one anyway.
+    const rotateRoute = req.method === 'POST' && (url.pathname === '/v1/rotate' || url.pathname === '/rotate')
+    const auth = saleAuthorize(req, meRoute || catalogRoute || statementRoute || rotateRoute)
     saleRateHeaders(res, auth.rate)
     if (auth.error) return saleError(res, auth.error)
 
     // Hold one slot for the whole life of the response. 'close' fires for a
     // finished body and for a hung-up client alike, so the slot cannot leak —
     // unlike a decrement in the settle path, which an abort could skip.
-    if (!meRoute && !catalogRoute && !statementRoute) {
+    if (!meRoute && !catalogRoute && !statementRoute && !rotateRoute) {
       const digest = auth.digest
       saleInflight.set(digest, (saleInflight.get(digest) ?? 0) + 1)
       res.on('close', () => {
@@ -3085,7 +3102,20 @@ const saleInflight = new Map()
       return
     }
 
-    // Customers can pull their own statement: the same text the seller sees.
+    // A leaked key is the customer's emergency, not the seller's. Rotating in
+    // place keeps the balance and the ledger: only the secret changes.
+    if (rotateRoute) {
+      const raw = saleKeyRotate(auth.state, auth.entry)
+      save(auth.state)
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({
+        ok: true,
+        key: raw,
+        prefix: raw.slice(0, 10),
+        hint: '旧密钥立即失效，余额与累计用量都不变。新密钥只显示这一次。',
+      }))
+      return
+    }
     if (req.method === 'GET' && (url.pathname === '/v1/statement' || url.pathname === '/statement')) {
       const built = saleStatementFor(auth.state, auth.entry)
       res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'no-cache' })
@@ -3330,7 +3360,22 @@ const saleInflight = new Map()
     '<h1>我的额度</h1><p class="muted">粘贴你的 <code>sk-</code> 密钥，只在本页内存里用，不会发往别处。</p>',
     topupNoteOf(state) ? `<p><strong>充值方式：</strong>${topupNoteOf(state).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])}</p>` : '',
     '<input id="key" placeholder="sk-..." autocomplete="off">',
-    '<button id="go">查询</button> <button id="stmt">对账单</button><div id="out"></div>',
+    '<button id="go">查询</button> <button id="stmt">对账单</button> <button id="rot">换一把密钥</button><div id="out"></div>',
+    // Rotation is the customer own emergency exit: a leaked key must not wait
+    // for the seller, and the balance has to survive the swap.
+    'document.getElementById("rot").onclick = async () => {',
+    '  const key = document.getElementById("key").value.trim()',
+    '  if (!key) return',
+    '  if (!confirm("旧密钥会立即失效，余额和用量不变。继续？")) return',
+    '  out.innerHTML = "<p class=muted>换密钥…</p>"',
+    '  try {',
+    '    const res = await fetch("/v1/rotate", { method: "POST", headers: { authorization: "Bearer " + key } })',
+    '    const data = await res.json()',
+    '    if (!res.ok) { out.innerHTML = `<p class=err>${(data.error && data.error.message) || res.status}</p>`; return }',
+    '    document.getElementById("key").value = data.key',
+    '    out.innerHTML = `<p>新密钥（只显示这一次，已填进上面的输入框）：</p><pre>${data.key}</pre><p class=muted>${data.hint}</p>`',
+    '  } catch (error) { out.innerHTML = `<p class=err>${error.message}</p>` }',
+    '}',
     '<script>',
     'const out = document.getElementById("out")',
     'document.getElementById("go").onclick = async () => {',
@@ -4647,6 +4692,17 @@ const saleInflight = new Map()
         // The plaintext key leaves exactly once: only its hash is stored.
         return { ok: true, key: made.raw, entry: saleView(made.entry), sale: saleState() }
       }
+      // Replacing a leaked secret keeps the customer: same id, same balance,
+      // same ledger. Only the hash moves, so nobody has to re-onboard.
+      case 'saleKeyRotate': {
+        const state = load()
+        const entry = saleKeys(state).find((one) => one.id === args.id)
+        if (!entry) return { ok: false, error: '找不到这个密钥' }
+        const raw = saleKeyRotate(state, entry)
+        save(state)
+        return { ok: true, key: raw, entry: saleView(entry), sale: saleState() }
+      }
+
       case 'saleKeyDelete':
       case 'saleKeyToggle': {
         const state = load()
